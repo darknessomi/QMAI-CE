@@ -144,6 +144,98 @@ describe("chat-store", () => {
     expect(useChatStore.getState().conversations.find((c) => c.id === id)?.title).toBe(capped)
   })
 
+  it("首条用户消息会生成默认标题，保留用户已经手动设置的标题", () => {
+    const store = useChatStore.getState()
+    store.addMessage("user", "还没有选中会话")
+    expect(useChatStore.getState().messages).toEqual([])
+
+    const automatic = store.createConversation()
+    store.addMessage("system", "准备写入")
+    store.addMessage("user", "整理旧港手稿。")
+    store.addMessage("user", "添加第二批引用")
+    const manual = store.createConversation()
+    store.renameConversation(manual, "渡口资料")
+    store.addMessage("user", "生成渡口索引")
+
+    expect(useChatStore.getState().conversations).toEqual([
+      expect.objectContaining({ id: manual, title: "渡口资料", titleLocked: true }),
+      expect.objectContaining({ id: automatic, title: "整理旧港手稿" }),
+    ])
+    expect(store.getActiveMessages().map(message => message.content)).toEqual(["生成渡口索引"])
+  })
+
+  it("流式完成时将内容与引用写到原会话，切换后保留另一个会话的流", () => {
+    const store = useChatStore.getState()
+    const first = store.createConversation()
+    store.startStreaming(first)
+    store.appendStreamToken("潮声", first)
+    const second = store.createConversation()
+    store.appendStreamToken("石桥", second)
+    store.setStreamingContent("船停在石桥边。", second)
+    expect(store.isAnyStreaming()).toBe(true)
+    expect(store.getStreamingContent(first)).toBe("潮声")
+    const references = [{ path: "wiki/chapters/第一章.md", title: "第一章" }]
+    store.finalizeStream("潮声过后，天亮了。", references, first)
+    expect(store.getActiveMessages()).toEqual([])
+    expect(store.isConversationStreaming(first)).toBe(false)
+    expect(store.getStreamingContent(second)).toBe("船停在石桥边。")
+    store.setActiveConversation(first)
+    expect(store.getActiveMessages()).toEqual([
+      expect.objectContaining({ conversationId: first, role: "assistant", content: "潮声过后，天亮了。", references }),
+    ])
+
+    store.setActiveConversation(null)
+    store.finalizeStream("无接收会话")
+    expect(store.getActiveMessages()).toEqual([])
+    expect(store.isConversationStreaming(second)).toBe(true)
+    store.clearStreaming(second)
+    expect(store.isAnyStreaming()).toBe(false)
+    expect(store.getStreamingContent(second)).toBe("")
+  })
+
+  it("弃用、重新生成和清空只修改当前会话的消息", () => {
+    const store = useChatStore.getState()
+    const first = store.createConversation()
+    store.addMessage("user", "原稿")
+    store.removeLastAssistantMessage()
+    store.markLastAssistantDiscarded()
+    expect(store.getActiveMessages().map(message => message.content)).toEqual(["原稿"])
+    store.finalizeStream("已生成的旧稿")
+    const second = store.createConversation()
+    store.addMessage("user", "新稿")
+    store.finalizeStream("待审")
+    const last = store.getActiveMessages().at(-1)!
+    const ref = { chapterNumber: 2, path: "wiki/chapters/第二章.md", savedAt: 100 }
+    store.setMessageChapterRef(last.id, ref)
+    store.markLastAssistantDiscarded()
+    expect(store.getActiveMessages().at(-1)).toMatchObject({ ...last, content: "", chapterRef: ref, discarded: true })
+    store.removeLastAssistantMessage()
+    expect(store.getActiveMessages().map(message => message.content)).toEqual(["新稿"])
+    store.clearMessages()
+    expect(store.getActiveMessages()).toEqual([])
+    store.deleteConversation(second)
+    expect(useChatStore.getState().activeConversationId).toBe(first)
+    expect(store.getActiveMessages().map(message => message.content)).toEqual(["原稿", "已生成的旧稿"])
+  })
+
+  it("为每个会话保留编辑草稿和所选去 AI 味技能", () => {
+    const store = useChatStore.getState()
+    const id = store.createConversation()
+    const other = store.createConversation()
+    store.setConversationInputDraft(id, "第一句还没写完")
+    store.setConversationDeAiSkillId(id, "project:short-prose")
+    store.setMode("ingest")
+    store.setMaxHistoryMessages(12)
+    store.setActiveConversation(id)
+    expect(useChatStore.getState()).toMatchObject({ activeConversationId: id, mode: "ingest", maxHistoryMessages: 12 })
+    expect(useChatStore.getState().conversations).toEqual([
+      expect.objectContaining({ id: other, inputDraft: "", selectedDeAiSkillId: undefined }),
+      expect.objectContaining({ id, inputDraft: "第一句还没写完", selectedDeAiSkillId: "project:short-prose" }),
+    ])
+    store.setConversationDeAiSkillId(id, null)
+    expect(useChatStore.getState().conversations.find(item => item.id === id)?.selectedDeAiSkillId).toBeNull()
+  })
+
   it("删除其他会话不会破坏剩余会话的 deAiMode", () => {
     const store = useChatStore.getState()
     const firstId = store.createConversation()

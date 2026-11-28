@@ -2,7 +2,7 @@
  * Scenario-driven sweep tests.
  *
  * Each scenario (defined in src/test-helpers/scenarios/sweep-scenarios.ts):
- *   1. Materializes a tests/fixtures/scenarios/<name>/ folder with a real
+ *   1. Materializes a temporary scenario folder with a real
  *      initial-wiki, reviews.json, llm-response.txt, expected.json.
  *   2. Copies initial-wiki into a tmp project dir.
  *   3. Injects the reviews into useReviewStore.
@@ -11,11 +11,9 @@
  *   5. Runs sweepResolvedReviews.
  *   6. Asserts resolvedIds / pendingIds / per-ID resolvedActions.
  *
- * The materialized fixtures are gitignored — the TS definitions are the
- * only source tracked in version control. This lets the author eyeball the
- * generated files on disk during debugging.
+ * Each suite materializes fixtures in an isolated temporary directory.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest"
+import { describe, it, expect, afterAll, beforeAll, beforeEach, afterEach, vi } from "vitest"
 import path from "node:path"
 import fs from "node:fs/promises"
 import { realFs, createTempProject } from "@/test-helpers/fs-temp"
@@ -45,19 +43,17 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { useReviewStore } from "@/stores/review-store"
 import { useActivityStore } from "@/stores/activity-store"
 
-const FIXTURES_ROOT = path.join(process.cwd(), "tests", "fixtures", "scenarios")
-
-// ── Setup ────────────────────────────────────────────────────────────────────
+let fixtures: Awaited<ReturnType<typeof createTempProject>>
 
 beforeAll(async () => {
-  // Fresh start — clear any stale fixtures from previous runs so the disk
-  // tree is always an accurate reflection of the TS source.
-  await fs.rm(FIXTURES_ROOT, { recursive: true, force: true })
-  await fs.mkdir(FIXTURES_ROOT, { recursive: true })
-  // Materialize every scenario upfront.
+  fixtures = await createTempProject("sweep-reviews-scenarios-fixtures")
   for (const scenario of sweepScenarios) {
-    await materializeScenario(scenario, FIXTURES_ROOT)
+    await materializeScenario(scenario, fixtures.path)
   }
+})
+
+afterAll(async () => {
+  await fixtures?.cleanup()
 })
 
 beforeEach(() => {
@@ -76,11 +72,11 @@ async function setupScenario(scenario: SweepScenario): Promise<RunContext> {
   const tmp = await createTempProject(`scenario-${scenario.name.replace(/\//g, "-")}`)
 
   // Copy initial-wiki into the tmp project
-  const initialWikiDir = path.join(FIXTURES_ROOT, scenario.name, "initial-wiki")
+  const initialWikiDir = path.join(fixtures.path, scenario.name, "initial-wiki")
   await copyDir(initialWikiDir, tmp.path)
 
   // Inject reviews (fill in the runtime-only fields)
-  const reviewsPath = path.join(FIXTURES_ROOT, scenario.name, "reviews.json")
+  const reviewsPath = path.join(fixtures.path, scenario.name, "reviews.json")
   const reviewsRaw = JSON.parse(await fs.readFile(reviewsPath, "utf-8")) as ReviewFixture[]
   useReviewStore.setState({
     items: reviewsRaw.map((r) => ({
@@ -110,7 +106,7 @@ async function setupScenario(scenario: SweepScenario): Promise<RunContext> {
 
   // LLM config: real key iff the scenario has an LLM response. Otherwise,
   // empty apiKey makes judgeBatch return an empty Set (no LLM calls).
-  const llmResponsePath = path.join(FIXTURES_ROOT, scenario.name, "llm-response.txt")
+  const llmResponsePath = path.join(fixtures.path, scenario.name, "llm-response.txt")
   try {
     currentLlmResponse = await fs.readFile(llmResponsePath, "utf-8")
     useWikiStore.getState().setLlmConfig({

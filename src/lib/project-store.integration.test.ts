@@ -8,10 +8,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { realFs, createTempProject, writeFileRaw, fileExists, readFileRaw } from "@/test-helpers/fs-temp"
 import { DEFAULT_NOVEL_CONFIG, type LlmConfig, type NovelConfig, type ProviderConfigs, type RevisionFeedbackWindowConfig, type SourceWatchConfig } from "@/stores/wiki-store"
+import { DEFAULT_VISUAL_STYLE, VISUAL_STYLE_STORAGE_VERSION } from "@/lib/visual-style-settings"
 
 vi.mock("@/commands/fs", () => realFs)
 
 const inMemoryStore = new Map<string, unknown>()
+const saveStore = vi.fn(async (): Promise<void> => {})
+const secretMocks = vi.hoisted(() => ({
+  loadModelConfigsEncrypted: vi.fn<() => Promise<string | null>>(),
+  saveModelConfigsEncrypted: vi.fn<(json: string) => Promise<boolean>>(),
+}))
+
+vi.mock("@/lib/local-secret", () => secretMocks)
 
 vi.mock("@/lib/web-store", () => ({
   getStore: async () => ({
@@ -22,7 +30,7 @@ vi.mock("@/lib/web-store", () => ({
     set: async (key: string, value: unknown): Promise<void> => {
       inMemoryStore.set(key, value)
     },
-    save: async (): Promise<void> => {},
+    save: saveStore,
     delete: async (key: string): Promise<boolean> => {
       const had = inMemoryStore.has(key)
       inMemoryStore.delete(key)
@@ -44,8 +52,26 @@ import {
   saveDefaultLlmModel,
   getRecentProjects,
   getLastProject,
+  saveLastProject,
+  removeFromRecentProjects,
   loadRegisteredProjects,
   removeProjectRecords,
+  loadProxyConfig,
+  saveProxyConfig,
+  loadSearchApiConfig,
+  saveSearchApiConfig,
+  loadMcpSettings,
+  saveMcpSettings,
+  loadNovelMode,
+  saveOutputLanguage,
+  loadVisualStyle,
+  saveVisualStyle,
+  saveAiWorkflowModeBeforeDiscuss,
+  loadAiWorkflowModeBeforeDiscuss,
+  saveUiFontSizeScale,
+  loadUiFontSizeScale,
+  saveMaxHistoryMessages,
+  loadMaxHistoryMessages,
 } from "./project-store"
 
 let tmp: { path: string; cleanup: () => Promise<void> }
@@ -53,10 +79,44 @@ let tmp: { path: string; cleanup: () => Promise<void> }
 beforeEach(async () => {
   tmp = await createTempProject("project-store")
   inMemoryStore.clear()
+  saveStore.mockClear()
+  secretMocks.loadModelConfigsEncrypted.mockReset().mockResolvedValue(null)
+  secretMocks.saveModelConfigsEncrypted.mockReset().mockResolvedValue(false)
 })
 
 afterEach(async () => {
   await tmp.cleanup()
+})
+
+it("持久化外观版本，旧版值只迁移一次", async () => {
+  await expect(loadVisualStyle()).resolves.toBeNull()
+  inMemoryStore.set("visualStyle", "classic")
+  inMemoryStore.set("visualStyleVersion", "previous-version")
+  await expect(loadVisualStyle()).resolves.toBe(DEFAULT_VISUAL_STYLE)
+  expect(inMemoryStore.get("visualStyle")).toBe(DEFAULT_VISUAL_STYLE)
+  expect(inMemoryStore.get("visualStyleVersion")).toBe(VISUAL_STYLE_STORAGE_VERSION)
+  expect(saveStore).toHaveBeenCalledTimes(1)
+
+  await saveVisualStyle("qingci")
+  await expect(loadVisualStyle()).resolves.toBe("qingci")
+  expect(saveStore).toHaveBeenCalledTimes(2)
+  expect(inMemoryStore.get("visualStyle")).toBe("qingci")
+})
+
+it("重新打开设置后恢复字号、历史条数和进入讨论前的工作流", async () => {
+  inMemoryStore.set("uiFontSizeScale", "1.2")
+  inMemoryStore.set("aiWorkflowModeBeforeDiscuss", "unknown")
+  await expect(loadUiFontSizeScale()).resolves.toBeNull()
+  await expect(loadAiWorkflowModeBeforeDiscuss()).resolves.toBeNull()
+  await expect(loadMaxHistoryMessages()).resolves.toBeNull()
+
+  await saveUiFontSizeScale(1.25)
+  await saveAiWorkflowModeBeforeDiscuss("strict")
+  await saveMaxHistoryMessages(30)
+  await expect(loadUiFontSizeScale()).resolves.toBe(1.25)
+  await expect(loadAiWorkflowModeBeforeDiscuss()).resolves.toBe("strict")
+  await expect(loadMaxHistoryMessages()).resolves.toBe(30)
+  expect(inMemoryStore.has("aiWorkflowMode")).toBe(false)
 })
 
 it("silently migrates legacy main and provider context sizes on load", async () => {
@@ -569,6 +629,32 @@ describe("sourceWatchConfig — project-directory persistence", () => {
   })
 })
 describe("custom LLM providerConfigs persistence", () => {
+  it("优先读有效加密配置，发现旧供应商时清理加密和明文副本", async () => {
+    const current = { apiKey: "fixture-encrypted", model: "encrypted-model" }
+    inMemoryStore.set("providerConfigs", { openai: { apiKey: "fixture-plain", model: "plain-model" } })
+    secretMocks.loadModelConfigsEncrypted.mockResolvedValueOnce(JSON.stringify({
+      openai: current, workbuddy: { apiKey: "fixture-outdated", model: "retired" },
+    }))
+    secretMocks.saveModelConfigsEncrypted.mockResolvedValue(true)
+
+    const loaded = await loadProviderConfigs()
+    expect(loaded?.openai).toMatchObject(current)
+    expect(loaded).not.toHaveProperty("workbuddy")
+    expect(inMemoryStore.has("providerConfigs")).toBe(false)
+    expect(secretMocks.saveModelConfigsEncrypted).toHaveBeenCalledWith(expect.stringContaining("encrypted-model"))
+    expect(secretMocks.saveModelConfigsEncrypted.mock.calls.every(([json]) => !json.includes("fixture-outdated"))).toBe(true)
+  })
+
+  it("加密副本无法解析且加密写入失败时仍保留旧版配置", async () => {
+    const current = { apiKey: "fixture-plain", model: "plain-model" }
+    inMemoryStore.set("providerConfigs", { openai: current })
+    secretMocks.loadModelConfigsEncrypted.mockResolvedValueOnce("{")
+    secretMocks.saveModelConfigsEncrypted.mockRejectedValue(new Error("加密存储不可用"))
+
+    await expect(loadProviderConfigs()).resolves.toMatchObject({ openai: current })
+    expect(inMemoryStore.get("providerConfigs")).toMatchObject({ openai: current })
+  })
+
   it("roundtrips custom-* model configs across save and reload", async () => {
     const configs: ProviderConfigs = {
       openai: { apiKey: "sk-openai", enabled: true, model: "gpt-5.5" },
@@ -613,5 +699,90 @@ describe("历史小说书库", () => {
     const registry = inMemoryStore.get("projectRegistry") as Record<string, { id: string }>
     expect(registry.hist).toBeUndefined()
     expect(registry.keep.id).toBe("keep")
+  })
+
+  it("最近项目只保留十条，重开已有项目时置顶，移除时清理自动打开记录", async () => {
+    const projects = Array.from({ length: 11 }, (_, index) => ({
+      id: `book-${index}`, name: `小说 ${index}`, path: `${tmp.path}/book-${index}`,
+    }))
+    for (const project of projects) await saveLastProject(project)
+    expect(await getRecentProjects()).toEqual(projects.slice(1).reverse())
+    await saveLastProject(projects[3])
+    expect(await getRecentProjects()).toEqual([projects[3], ...projects.slice(1).reverse().filter(item => item.id !== "book-3")])
+    await removeFromRecentProjects(projects[2].path)
+    expect(await getLastProject()).toEqual(projects[3])
+    await removeFromRecentProjects(projects[3].path)
+    expect(await getLastProject()).toBeNull()
+    expect((await getRecentProjects()).map(({ id }) => id)).not.toContain("book-3")
+  })
+
+  it("读取历史书架时跳过损坏的记录和相对路径", async () => {
+    inMemoryStore.set("projectRegistry", {
+      keep: kept, relative: { id: "relative", name: "相对目录", path: "book" },
+      unnamed: { id: "unnamed", name: "  ", path: `${tmp.path}/book` },
+      damaged: null,
+    })
+    inMemoryStore.set("recentProjects", "损坏的最近项目")
+    inMemoryStore.set("lastProject", { id: "keep", name: "留下", path: "" })
+    expect(await loadRegisteredProjects()).toEqual([kept])
+    expect(await getRecentProjects()).toEqual([])
+    expect(await getLastProject()).toBeNull()
+  })
+})
+
+describe("升级和重装后的项目及全局设置", () => {
+  it("更新网络代理时立即刷盘，其余设置通过各自入口保留", async () => {
+    expect(await loadProxyConfig()).toBeNull()
+    expect(await loadSearchApiConfig()).toBeNull()
+    expect(await loadMcpSettings()).toEqual({ enabled: false, agentSkillsDir: "" })
+
+    const proxy = { enabled: true, url: "http://127.0.0.1:19701", bypassLocal: true }
+    await saveProxyConfig(proxy)
+    expect(saveStore).toHaveBeenCalledTimes(1)
+    expect(await loadProxyConfig()).toEqual(proxy)
+
+    const search = { provider: "searxng", apiKey: "", searXngUrl: "https://fixture.invalid" } as const
+    await saveSearchApiConfig(search)
+    await saveMcpSettings({ enabled: true, agentSkillsDir: `  ${tmp.path}/skills  ` })
+    expect(await loadSearchApiConfig()).toEqual(search)
+    expect(await loadMcpSettings()).toEqual({ enabled: true, agentSkillsDir: `${tmp.path}/skills` })
+    expect(await loadProxyConfig()).toEqual(proxy)
+  })
+
+  it("保留每个项目的输出语言及最近一次使用的全局语言", async () => {
+    await saveOutputLanguage("Chinese", "book-a")
+    await saveOutputLanguage("English", "book-b")
+    await saveOutputLanguage("auto")
+    expect(inMemoryStore.get("projectOutputLanguages")).toEqual({ "book-a": "Chinese", "book-b": "English" })
+    expect(inMemoryStore.get("outputLanguage")).toBe("auto")
+  })
+
+  it("小说模式优先读取项目文件，损坏时回退到对应项目的旧设置", async () => {
+    inMemoryStore.set("novelMode", true)
+    inMemoryStore.set("projectNovelModes", { legacy: true })
+    const meta = `${tmp.path}/.qmai/novel/project-meta.json`
+    await writeFileRaw(meta, JSON.stringify({ novelMode: false }))
+    expect(await loadNovelMode("legacy", tmp.path)).toBe(false)
+
+    await writeFileRaw(meta, "{broken")
+    expect(await loadNovelMode("legacy", tmp.path)).toBe(true)
+    expect(await loadNovelMode("unregistered", tmp.path)).toBeNull()
+    expect(await loadNovelMode()).toBe(true)
+  })
+
+  it("迁移旧监控开关时保留项目差异，并原样保留无法合并的配置文件", async () => {
+    inMemoryStore.set("projectFileSyncEnabled", { "book-a": true, default: false })
+    const invalid = JSON.stringify(["旧格式无法合并"])
+    const file = `${tmp.path}/.qmai/source-watch-config.json`
+    await writeFileRaw(file, "{broken")
+    expect(await loadSourceWatchConfig("book-a", tmp.path)).toMatchObject({ enabled: true })
+    expect(await loadSourceWatchConfig("book-b")).toMatchObject({ enabled: false })
+    expect(await readFileRaw(file)).toBe("{broken")
+
+    await writeFileRaw(file, invalid)
+    const config = makeSourceWatchConfig({ enabled: true, maxFileSizeMb: 30 })
+    await saveSourceWatchConfig(config, "book-a", tmp.path)
+    expect(await loadSourceWatchConfig("book-a")).toEqual(config)
+    expect(await readFileRaw(file)).toBe(invalid)
   })
 })

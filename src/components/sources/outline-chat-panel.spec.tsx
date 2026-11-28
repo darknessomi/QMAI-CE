@@ -31,6 +31,8 @@ import {
   OutlineChatPanel,
 } from "./outline-chat-panel"
 import { getAllDeAiSkills, type DeAiSkillConfig } from "@/lib/novel/de-ai-skill-library"
+import type { OutlineSubAgentPlan } from "@/lib/novel/outline-multi-agent-orchestrator"
+import type { OutlineSubAgentResult } from "@/lib/novel/outline-result-protocol"
 import type { UserSkill } from "@/lib/novel/skill-library"
 import {
   useOutlineChatStore,
@@ -196,6 +198,85 @@ it("将旧 Mermaid 大纲消息和普通代码一起显示为代码块", async (
 
   expect(container.querySelector("pre > code.language-mermaid")?.textContent?.trim()).toBe("flowchart LR\nA --> B")
   expect(container.querySelector("pre > code.language-text")?.textContent?.trim()).toBe("普通代码")
+})
+
+it("多 Agent 续传遇到合并失败时保留新完成的结果，下一次只重跑合并", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {})
+  const established: OutlineSubAgentPlan = {
+    id: "outline", name: "故事主线", kind: "outline", skillNames: [],
+    taskPrompt: "确定渡口主线", writeToolsEnabled: false,
+  }
+  const pending: OutlineSubAgentPlan = {
+    id: "setting", name: "世界设定", kind: "setting", skillNames: [],
+    taskPrompt: "补齐渡船停航规则", dependencies: ["outline"], writeToolsEnabled: false,
+  }
+  const previous: OutlineSubAgentResult = {
+    agentId: established.id, agentName: established.name, stage: "generation", usedSkills: [],
+    confidence: 1, summary: "渡口依赖货船补给", contentMarkdown: "事件起于涨潮。",
+    constraints: [], writebackItems: [], risks: [], questions: [],
+  }
+  const output = "# 渡口大纲\n\n涨潮前货船抵达，晚间停航。"
+  const repeated: string[] = []
+  const mergeInputs: string[] = []
+  const agent = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(
+    async (_config, _registry, messages, callbacks) => {
+      const instruction = agentMessageContentText(messages[0].content)
+      const task = agentMessageContentText(messages.at(-1)!.content)
+      if (instruction.includes("子 Agent 运行规则")) {
+        repeated.push(task)
+        callbacks.onText("夜间所有渡船必须向东岸报备。")
+      } else {
+        expect(instruction).toContain("合并 Agent 运行规则")
+        mergeInputs.push(task)
+        if (mergeInputs.length === 1) throw new Error("合并时网络中断")
+        callbacks.onText(output)
+      }
+      return { toolCalls: [], roundsUsed: 1, finalText: "" }
+    },
+  )
+  const id = "outline-active"
+  setOutlineConversations([conversation([{
+    id: "resume-message", role: "assistant", content: "# 未合并的渡口大纲",
+    multiAgentRun: {
+      mode: "single-agent-fallback", status: "fallback", maxConcurrency: 2,
+      agents: [{ ...established, status: "done" }, { ...pending, status: "error" }],
+      resumeablePlan: { plan: [established, pending], completedResults: [previous], failedAgentIds: [pending.id] },
+    },
+  }])], id)
+  const container = await renderOutlineChatPanel()
+  const current = () => useOutlineChatStore.getState().conversations[0].messages[0]
+  function resume() {
+    const button = [...container.querySelectorAll("button")].find(item => item.textContent?.trim() === "继续未完成的任务")
+    expect(button).toBeDefined()
+    button!.click()
+  }
+
+  try {
+    await act(async () => {
+      resume()
+      await expect.poll(() => current().multiAgentRun?.fallbackReason).toContain("合并时网络中断")
+    })
+    expect(repeated).toEqual([expect.stringContaining(pending.taskPrompt)])
+    expect(repeated[0]).toContain("渡口依赖货船补给")
+    expect(current().multiAgentRun?.resumeablePlan?.failedAgentIds).toEqual([])
+    expect(current().multiAgentRun?.resumeablePlan?.completedResults).toEqual([
+      previous, expect.objectContaining({ agentId: pending.id, contentMarkdown: expect.stringContaining("东岸报备") }),
+    ])
+    await act(async () => {
+      resume()
+      await expect.poll(() => current().multiAgentRun?.status).toBe("done")
+    })
+    expect(agent).toHaveBeenCalledTimes(3)
+    expect(repeated).toHaveLength(1)
+    expect(mergeInputs).toHaveLength(2)
+    expect(mergeInputs[1]).toContain("事件起于涨潮")
+    expect(mergeInputs[1]).toContain("东岸报备")
+    expect(current().content).toBe(output)
+    expect(useOutlineChatStore.getState().runStates[id]?.status).toBe("idle")
+    expect(outlineConversationRunRegistry.has(id)).toBe(false)
+  } finally {
+    outlineConversationRunRegistry.abort(id)
+  }
 })
 
 describe("AI 大纲完整结果过滤", () => {
@@ -1560,6 +1641,22 @@ describe("OutlineChatPanel controls", () => {
     // 停机态不被复位，徽章留在收集要素
     expect(container.textContent).toContain("收集要素")
     expect(document.body.textContent).not.toContain("请确认要保存的大纲文件")
+
+    const answer = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.includes("推进主线"))!
+    const submit = container.querySelector<HTMLButtonElement>('[aria-label="提交补充要素"]')!
+    expect(submit.disabled).toBe(true)
+    await act(async () => answer.click())
+    await act(async () => {
+      submit.click()
+      await expect.poll(() => calls[1]?.user).toContain("推进主线")
+      await expect.poll(() => useOutlineChatStore.getState().runStates["outline-active"]?.status).not.toBe("running")
+    })
+    expect(calls[1].user).toContain("第236章")
+    expect(calls[1].system).toContain("计划模式要素盘点")
+    const messages = useOutlineChatStore.getState().conversations[0].messages
+    expect(messages.find((message) => message.id === assistant?.id)?.outlinePlanDecision).toBe("answered")
+    expect(messages.findLast((message) => message.role === "user")?.visibility).toBe("internal")
   })
 
   it("计划模式要素齐备才渲染计划卡片，未齐的 ready 被闸门打回追问", async () => {
@@ -1634,6 +1731,62 @@ describe("OutlineChatPanel controls", () => {
     expect(container.textContent).toContain("等待确认计划")
     // 计划仍未确认，不能进入保存确认
     expect(document.body.textContent).not.toContain("请确认要保存的大纲文件")
+  })
+
+  it.each(["取消", "确认"] as const)("人物小传的计划由作者%s后才决定是否生成", async (decision) => {
+    useWikiStore.setState({ outlineWorkflowMode: "plan" })
+    const messages: OutlineChatMessage[] = [{
+      id: "ready-plan", role: "assistant", content: "已拟定人物小传计划。", outlinePlanPhase: "element_check",
+      outlinePlanProtocol: {
+        status: "ready", module: "人物小传", elements: [
+          { key: "storyConstraints", value: "保留现有守灯人经历", source: "project", satisfied: true },
+        ], missing: [], questions: [],
+        plan: {
+          summary: "补写渡口档案", steps: [{ id: "s1", title: "读取人物目录", detail: "确认已有档案" }],
+          files: [{ targetFolder: "人物小传", fileName: "黎明.md", fileType: "character", writeMode: "create", elements: [] }],
+          order: "按出场顺序", risks: [], openQuestions: [],
+        },
+      },
+    }]
+    const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_config, _registry, _messages, callbacks) => {
+      const finalText = "# 黎明\n\n曾在东岸看守灯塔。"
+      callbacks.onText(finalText)
+      callbacks.onDone()
+      return { finalText, toolCalls: [], roundsUsed: 1 }
+    })
+    setOutlineConversations([conversation(messages)], "outline-active")
+    const container = await renderOutlineChatPanel()
+    const button = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
+    const readPlan = () => useOutlineChatStore.getState().conversations[0].messages.find((message) => message.id === "ready-plan")
+    expect(run).not.toHaveBeenCalled()
+
+    if (decision === "取消") {
+      await act(async () => button("取消生成计划").click())
+      expect(readPlan()?.outlinePlanDecision).toBe("cancelled")
+      expect(button("确认生成计划").disabled).toBe(true)
+      expect(run).not.toHaveBeenCalled()
+      return
+    }
+
+    await act(async () => button("补充生成要素").click())
+    await expect.poll(() => document.activeElement).toBe(container.querySelector('[aria-label="引用输入框"]'))
+    await act(async () => button("修改生成计划").click())
+    await act(async () => {
+      const field = container.querySelector<HTMLTextAreaElement>('[aria-label="编辑生成计划"]')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "只写黎明在东岸守灯的起因。")
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => {
+      button("确认生成计划").click()
+      await expect.poll(() => run.mock.calls.length).toBeGreaterThan(0)
+      await expect.poll(() => useOutlineChatStore.getState().runStates["outline-active"]?.status).not.toBe("running")
+    })
+    const userContent = agentMessageContentText(run.mock.calls[0][2].findLast((message) => message.role === "user")!.content)
+    expect(userContent).toContain("只写黎明在东岸守灯的起因。")
+    expect(userContent).toContain("保留现有守灯人经历")
+    expect(userContent).toContain("人物小传")
+    expect(readPlan()?.outlinePlanDecision).toBe("confirmed")
+    expect(container.textContent).toContain("曾在东岸看守灯塔。")
   })
 
   it("快速模式自由输入跳过意图分析，直接单轮生成", async () => {
@@ -1926,6 +2079,20 @@ describe("OutlineChatPanel controls", () => {
     expect(container.textContent).toContain("需要你拍板")
     expect(container.textContent).toContain("仇人登门")
     expect(container.textContent).toContain("AI 倾向")
+
+    const answer = Array.from(container.querySelectorAll('button[role="option"]'))
+      .find((button) => button.textContent?.includes("旧信重现")) as HTMLButtonElement
+    const submit = container.querySelector<HTMLButtonElement>('[aria-label="选定继续讨论"]')!
+    expect(submit.disabled).toBe(true)
+    await act(async () => answer.click())
+    await act(async () => {
+      submit.click()
+      await expect.poll(() => calls[1]?.user).toContain("旧信重现")
+      await expect.poll(() => useOutlineChatStore.getState().runStates["outline-active"]?.status).not.toBe("running")
+    })
+    const messages = useOutlineChatStore.getState().conversations[0].messages
+    expect(messages.find((message) => message.id === assistant?.id)?.outlineDiscussDecision).toBe("answered")
+    expect(messages.findLast((message) => message.role === "user")?.visibility).toBe("internal")
     expect(container.textContent).toContain("等待拍板")
     expect(container.textContent).not.toContain("缺少要素")
     expect(document.body.textContent).not.toContain("请确认要保存的大纲文件")

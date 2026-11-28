@@ -367,6 +367,67 @@ mod tests {
         assert_eq!(unrelated["imported"], false);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn imports_webkit_preferences_for_the_original_top_level_origin() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Library");
+        let original = library.join("Application Support/com.qingmuai.writer");
+        let ce = library.join("Application Support/com.qingmuai.writer.ce");
+        let state = br#"{"theme":"dark","uiTestSkin":"old-choice"}"#;
+        write_new(&original.join(PRIMARY_FILE_NAME), state).unwrap();
+
+        let root = library.join("WebKit/com.qingmuai.writer/WebsiteData/Default");
+        let seed = |id: &str, origin: &[u8], skin: &str, guide: &str| {
+            let top = root.join(id).join(id);
+            let storage = top.join("LocalStorage");
+            fs::create_dir_all(&storage).unwrap();
+            fs::write(top.join("origin"), origin).unwrap();
+            let connection =
+                rusqlite::Connection::open(storage.join("localstorage.sqlite3")).unwrap();
+            connection
+                .execute("CREATE TABLE ItemTable(key TEXT, value BLOB)", [])
+                .unwrap();
+            let guide_utf16: Vec<u8> = guide.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            for (name, bytes) in [
+                ("qm-uitest-skin", skin.as_bytes()),
+                ("qmai-guide-v1", guide_utf16.as_slice()),
+                ("unrelated-web-value", b"ignore-me".as_slice()),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO ItemTable VALUES (?1, ?2)",
+                        rusqlite::params![name, bytes],
+                    )
+                    .unwrap();
+            }
+        };
+        let source_origin = b"\x05\0\0\0\x01tauri\x09\0\0\0\x01localhost\0";
+        seed(
+            "wrong-origin",
+            source_origin,
+            "xing",
+            r#"{"status":"wrong-origin"}"#,
+        );
+        seed(
+            "original-app",
+            &[source_origin.as_slice(), source_origin.as_slice()].concat(),
+            "jing",
+            r#"{"status":"finished","stepIndex":3,"finishedAt":10,"unrelated":"discard"}"#,
+        );
+
+        import_once(&original, &original, &ce, &ce).unwrap();
+        let result: Value = serde_json::from_slice(&fs::read(ce.join(IMPORTED)).unwrap()).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "imported": true, "skin": "light", "guide": {"status":"finished","stepIndex":3,"finishedAt":10}
+            })
+        );
+        assert_eq!(fs::read(original.join(PRIMARY_FILE_NAME)).unwrap(), state);
+        assert_eq!(fs::read(ce.join(PRIMARY_FILE_NAME)).unwrap(), state);
+    }
+
     #[test]
     fn fresh_install_does_not_import_an_original_installed_later() {
         let tmp = tempfile::tempdir().unwrap();

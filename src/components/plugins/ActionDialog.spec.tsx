@@ -14,6 +14,11 @@ const { renameProject } = vi.hoisted(() => ({ renameProject: vi.fn() }))
 vi.mock("@/commands/fs", () => ({ renameProject }))
 const { syncPluginsProject } = vi.hoisted(() => ({ syncPluginsProject: vi.fn() }))
 vi.mock("@/lib/plugins/project-sync", () => ({ syncPluginsProject }))
+const { invokeTool } = vi.hoisted(() => ({ invokeTool: vi.fn() }))
+vi.mock("@/lib/plugins/api", async (original) => {
+  const actual = await original<typeof import("@/lib/plugins/api")>()
+  return { ...actual, pluginsApi: { ...actual.pluginsApi, invokeTool } }
+})
 
 import type { ParsedOutput } from "@/lib/plugins/declarative/output"
 import type { LlmCaller, RunActionDeps } from "@/lib/plugins/declarative/run"
@@ -44,6 +49,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ""
+  invokeTool.mockReset()
 })
 
 function entry(overrides: Partial<DeclarativeAction> = {}, grantedPermissions: string[] = []): SlotActionEntry {
@@ -131,6 +137,72 @@ describe("ResultPanel：空列表与降级必须长得不一样", () => {
 })
 
 describe("ActionDialog：状态机与流式", () => {
+  const clickAction = async (label: string) => {
+    const button = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === label)
+    if (!button) throw new Error(`找不到插件动作：${label}`)
+    await act(async () => button.click())
+  }
+
+  it("加载插件自己的表单选项，校验空输入，确认后才把结果交给目标处理器", async () => {
+    invokeTool.mockResolvedValue(JSON.stringify({ books: [null, {}, { id: 7, title: "城门来信" }, { id: 9 }] }))
+    const action = entry({
+      form: { fields: [{ key: "book", type: "select", label: "要参考的书", required: true, optionsFrom: { tool: "list_shelf_books", args: { limit: 2 } } }] },
+      prompt: { system: "为所选作品生成书名", user: "作品编号：{{book}}。附加内容：{{config.description}}" },
+      output: { mode: "list", targets: [{ kind: "project-field", field: "bookTitle", label: "设为书名", confirm: true }] },
+    })
+    const llm = { call: vi.fn<LlmCaller["call"]>(async () => ({ text: "1. 东岸渡口\n2. 城门夜话" })) }
+    const apply = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("目录暂时不可写"))
+    await act(async () => root.render(<ActionDialog open entry={action} deps={depsWith(llm)} onClose={vi.fn()} onApplyTarget={apply} />))
+
+    const select = document.querySelector<HTMLSelectElement>("#schema-field-book")!
+    expect([...select.options].map(({ value, text }) => [value, text])).toEqual([
+      ["", expect.any(String)], ["7", "城门来信"], ["9", "9"],
+    ])
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith(action.pluginId, "list_shelf_books", { limit: 2 })
+    await clickAction("生成")
+    expect(document.body.textContent).toContain("请填写要参考的书")
+    expect(llm.call).not.toHaveBeenCalled()
+    await act(async () => {
+      select.value = "7"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    await clickAction("生成")
+    expect(llm.call.mock.calls[0][0].user).toContain("作品编号：7")
+    expect(document.querySelector('[data-action-missing="config.description"]')).not.toBeNull()
+    expect(document.querySelector("ol li")?.textContent).toBe("东岸渡口")
+
+    await clickAction("设为书名")
+    expect(apply).not.toHaveBeenCalled()
+    await clickAction("取消")
+    expect(apply).not.toHaveBeenCalled()
+    await clickAction("设为书名")
+    await clickAction("确定")
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("目录暂时不可写")
+    await clickAction("确定")
+    expect(apply).toHaveBeenCalledTimes(2)
+    expect(apply).toHaveBeenLastCalledWith(action.action.output!.targets[0], expect.objectContaining({ items: ["东岸渡口", "城门夜话"] }))
+    expect(document.body.textContent).not.toContain("会覆盖已有内容")
+  })
+
+  it("停止生成保留已经收到的文本，并可重新提交请求", async () => {
+    const call = vi.fn<LlmCaller["call"]>().mockImplementationOnce(async (_request, onDelta, signal) => {
+      onDelta("先收到片段。")
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("已停止", "AbortError")), { once: true })
+      })
+    }).mockResolvedValueOnce({ text: "重新生成后的正文。" })
+    const action = entry({ output: { mode: "text", targets: [] } })
+    await act(async () => root.render(<ActionDialog open entry={action} deps={depsWith({ call })} onClose={vi.fn()} onApplyTarget={vi.fn()} />))
+    expect(document.querySelector('[data-action-streaming="true"]')?.textContent).toBe("先收到片段。")
+    await clickAction("停止")
+    expect(call.mock.calls[0][2].aborted).toBe(true)
+    expect(document.body.textContent).toContain("已停止生成")
+    expect(document.querySelector('[data-action-streaming="true"]')?.textContent).toBe("先收到片段。")
+    await clickAction("重试")
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-result-state="text"]')?.textContent).toBe("重新生成后的正文。")
+  })
+
   it("无表单时打开即开始生成，完成后展示 chips 与 targets", async () => {
     const container = document.createElement("div")
     document.body.appendChild(container)

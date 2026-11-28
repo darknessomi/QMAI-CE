@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 const BUSY: &str = "小说项目正在迁移，完成前无法操作或退出。";
 const EVENT: &str = "novel-migration-state";
@@ -192,7 +192,7 @@ pub fn enter_io() -> Result<IoLease, String> {
     Ok(IoLease)
 }
 
-fn marker(app: &AppHandle) -> Result<PathBuf, String> {
+fn marker<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .app_local_data_dir()
@@ -200,7 +200,7 @@ fn marker(app: &AppHandle) -> Result<PathBuf, String> {
         .join("active-novel-migration.json"))
 }
 
-pub fn restore_on_start(app: &AppHandle) -> Result<(), String> {
+pub fn restore_on_start<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let bytes = match fs::read(marker(app)?) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -217,11 +217,11 @@ pub fn novel_migration_status() -> Option<View> {
     GATE.lock().unwrap_or_else(|e| e.into_inner()).view.clone()
 }
 
-fn publish(app: &AppHandle) {
+fn publish<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit(EVENT, novel_migration_status());
 }
 
-pub fn warn_exit(app: &AppHandle) {
+pub fn warn_exit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
         let _ = main.set_focus();
@@ -230,8 +230,8 @@ pub fn warn_exit(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn inspect_novel_migration(
-    app: AppHandle,
+pub async fn inspect_novel_migration<R: Runtime>(
+    app: AppHandle<R>,
     path: PathBuf,
 ) -> Result<Option<View>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -268,7 +268,7 @@ pub async fn inspect_novel_migration(
     .map_err(|e| format!("迁移检查失败：{e}"))?
 }
 
-fn finish(app: &AppHandle) -> Result<(), String> {
+fn finish<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     match fs::remove_file(marker(app)?) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -289,7 +289,7 @@ fn finish(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn failed(app: &AppHandle, message: String, can_leave: bool) {
+fn failed<R: Runtime>(app: &AppHandle<R>, message: String, can_leave: bool) {
     let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
     gate.worker_active = false;
     if let Some(view) = gate.view.as_mut() {
@@ -303,7 +303,10 @@ fn failed(app: &AppHandle, message: String, can_leave: bool) {
 }
 
 #[tauri::command]
-pub fn fail_novel_migration_preparation(app: AppHandle, detail: String) -> Result<(), String> {
+pub fn fail_novel_migration_preparation<R: Runtime>(
+    app: AppHandle<R>,
+    detail: String,
+) -> Result<(), String> {
     let path = {
         let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
         if gate.worker_active || gate.frozen {
@@ -319,7 +322,7 @@ pub fn fail_novel_migration_preparation(app: AppHandle, detail: String) -> Resul
 }
 
 #[tauri::command]
-pub fn leave_novel_migration(app: AppHandle) -> Result<(), String> {
+pub fn leave_novel_migration<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
     if gate.worker_active
         || !gate
@@ -341,26 +344,260 @@ pub fn leave_novel_migration(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+    use std::time::Duration;
+    use tauri::test;
+    use tauri::utils::config::AppDirectoriesOverride;
 
     #[test]
     fn rejected_open_keeps_previous_project_locked() {
-        let book = tempfile::tempdir().unwrap();
-        fs::write(book.path().join("schema.md"), "# 小说").unwrap();
-        project_migration::write_current_format(book.path()).unwrap();
+        const FIXTURE: &str = "QMAI_TEST_MIGRATION_SESSION_DIRECTORY";
+        let Some(base) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
+            let fixture = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "migration_gate::tests::rejected_open_keeps_previous_project_locked"])
+                .env(FIXTURE, fixture.path())
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        };
+        let book = base.join("原书");
+        let renamed = base.join("改名后");
+        fs::create_dir(&book).unwrap();
+        fs::write(book.join("schema.md"), "# 小说").unwrap();
+        project_migration::write_current_format(&book).unwrap();
         let empty = tempfile::tempdir().unwrap();
-        retain_session(book.path()).unwrap();
+        retain_session(&book).unwrap();
+        retain_session(&book).unwrap();
         assert!(retain_session(empty.path()).is_err());
         assert!(with_open_project(empty.path(), |_| Ok(())).is_err());
-        assert!(with_open_project(book.path(), |_| Ok(())).is_ok());
-        let apply = || project_migration::run(book.path(), Mode::Apply, |_| (), |_| Ok(()));
+        assert!(with_open_project(&book, |_| Ok(())).is_ok());
+        assert!(project_migration::run(&book, Mode::Apply, |_| (), |_| Ok(())).is_err());
+
+        rename_with_session(&book, &renamed).unwrap();
+        assert!(!book.exists());
+        assert!(with_open_project(&book, |_| Ok(())).is_err());
+        assert_eq!(
+            with_open_project(&renamed, |root| Ok(root.to_path_buf())).unwrap(),
+            renamed.canonicalize().unwrap()
+        );
+        let apply = || project_migration::run(&renamed, Mode::Apply, |_| (), |_| Ok(()));
         assert!(apply().is_err());
         release_project_session();
-        assert!(apply().is_ok());
+        assert!(with_open_project(&renamed, |_| Ok(())).is_err());
+        apply().expect("归还上一项目会话后，应当能取得迁移锁");
+
+        let created = crate::commands::project::create_project(
+            "渡口小说".into(),
+            base.to_string_lossy().into_owned(),
+        ).unwrap();
+        let created_path = Path::new(&created.path);
+        assert!(created_path.join("QM/chapters").is_dir());
+        assert!(created_path.join("schema.md").is_file());
+        assert!(created_path.join(".qmai/novel/snapshots").is_dir());
+        let conflict = crate::commands::project::create_project(
+            created.name.clone(),
+            base.to_string_lossy().into_owned(),
+        );
+        assert!(conflict.err().unwrap().contains("目录已存在"));
+        assert!(with_open_project(created_path, |_| Ok(())).is_ok());
+        release_project_session();
+        let reopened = crate::commands::project::open_project(created.path.clone()).unwrap();
+        assert_eq!(reopened.name, created.name);
+        assert_eq!(reopened.path, created.path);
+        assert!(with_open_project(created_path, |_| Ok(())).is_ok());
+        release_project_session();
+    }
+
+    #[tokio::test]
+    async fn migration_commands_wait_for_io_and_allow_recovery() {
+        // Run in a separate test process because the desktop gate is global.
+        const FIXTURE: &str = "QMAI_TEST_MIGRATION_GATE";
+        if std::env::var_os(FIXTURE).is_none() {
+            let resources = tempfile::tempdir().unwrap();
+            let target = resources
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("target/debug");
+            let runtime = target.join("migration/runtime");
+            fs::create_dir_all(&runtime).unwrap();
+            fs::write(target.join(".cargo-lock"), "").unwrap();
+            let test_binary = std::env::current_exe().unwrap();
+            let fixture_binary = target.join(test_binary.file_name().unwrap());
+            let node = which::which("node").unwrap().canonicalize().unwrap();
+            let fixture_node = runtime.join(if cfg!(windows) { "node.exe" } else { "node" });
+            for (source, destination) in [(test_binary, &fixture_binary), (node, &fixture_node)] {
+                if fs::hard_link(&source, destination).is_err() {
+                    fs::copy(&source, destination).unwrap();
+                }
+            }
+            fs::write(
+                runtime.join("run.mjs"),
+                "console.log(JSON.stringify({files: []}))",
+            )
+            .unwrap();
+            let result = Command::new(fixture_binary)
+                .args([
+                    "--exact",
+                    "migration_gate::tests::migration_commands_wait_for_io_and_allow_recovery",
+                ])
+                .env(FIXTURE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let fixture = tempfile::tempdir().unwrap();
+        let app_dir = fixture.path().join("app");
+        let mut context = test::mock_context(test::noop_assets());
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(app_dir.clone()));
+        let app = test::mock_builder().build(context).unwrap();
+        let handle = app.handle();
+        assert_eq!(handle.path().app_local_data_dir().unwrap(), app_dir);
+        assert!(handle
+            .path()
+            .resource_dir()
+            .unwrap()
+            .join("migration/runtime/run.mjs")
+            .is_file());
+        assert!(restore_on_start(handle).is_ok());
+        assert!(!locked());
+        assert!(run_novel_migration(handle.clone(), false)
+            .await
+            .unwrap_err()
+            .contains("没有待迁移项目"));
+
+        let book = fixture.path().join("旧书");
+        fs::create_dir_all(book.join("wiki/chapters")).unwrap();
+        fs::write(book.join("wiki/chapters/第1章.md"), "# 第1章\n\n旧正文").unwrap();
+        let another = fixture.path().join("另一本书");
+        fs::create_dir(&another).unwrap();
+        project_migration::write_current_format(&another).unwrap();
+        let marker_path = app_dir.join("active-novel-migration.json");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(&marker_path, "{").unwrap();
+        assert!(restore_on_start(handle)
+            .unwrap_err()
+            .contains("恢复记录损坏"));
+        assert!(reserve_window_exit());
+        assert!(inspect_novel_migration(handle.clone(), book.clone())
+            .await
+            .err()
+            .unwrap()
+            .contains("应用正在退出"));
+        cancel_window_exit();
+        assert!(inspect_novel_migration(handle.clone(), another.clone())
+            .await
+            .unwrap()
+            .is_none());
+
+        let preparing = inspect_novel_migration(handle.clone(), book.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preparing.phase, "preparing");
+        assert_eq!(
+            serde_json::from_slice::<PathBuf>(&fs::read(&marker_path).unwrap()).unwrap(),
+            book.canonicalize().unwrap()
+        );
+        assert!(locked());
+        assert!(!reserve_window_exit());
+        assert!(!allow_command("rename_project"));
+        assert!(allow_command("read_file"));
+        assert_eq!(
+            inspect_novel_migration(handle.clone(), book.clone())
+                .await
+                .unwrap()
+                .unwrap()
+                .phase,
+            "preparing"
+        );
+        assert!(inspect_novel_migration(handle.clone(), another)
+            .await
+            .err()
+            .unwrap()
+            .contains(BUSY));
+        assert!(leave_novel_migration(handle.clone()).is_err());
+        fail_novel_migration_preparation(handle.clone(), "编辑器保存冲突".into()).unwrap();
+        let failed = novel_migration_status().unwrap();
+        assert_eq!(failed.phase, "failed");
+        assert_eq!(failed.detail, "编辑器保存冲突");
+        assert!(failed.can_leave);
+        leave_novel_migration(handle.clone()).unwrap();
+        assert!(!marker_path.exists());
+        assert!(!locked());
+
+        fs::write(&marker_path, serde_json::to_vec(&book).unwrap()).unwrap();
+        restore_on_start(handle).unwrap();
+        assert_eq!(novel_migration_status().unwrap().path, book);
+        let lease = enter_io().unwrap();
+        let run = tokio::spawn(run_novel_migration(handle.clone(), true));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !novel_migration_status().is_some_and(|view| view.io_frozen) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!run.is_finished());
+        assert!(enter_io().is_err());
+        assert!(!allow_command("read_file"));
+        assert!(allow_command("novel_migration_status"));
+        assert!(fail_novel_migration_preparation(handle.clone(), "ignored".into()).is_err());
+        assert!(run_novel_migration(handle.clone(), true).await.is_err());
+        drop(lease);
+
+        let rollback = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .unwrap()
+            .unwrap();
+        let error = rollback.unwrap_err();
+        assert!(error.contains("没有找到项目的迁移备份"), "{error}");
+        let failed = novel_migration_status().unwrap();
+        assert_eq!(failed.phase, "failed");
+        assert!(failed.can_leave);
+        assert!(marker_path.exists());
+        assert!(book.join("wiki/chapters/第1章.md").is_file());
+        leave_novel_migration(handle.clone()).unwrap();
+        assert!(enter_io().is_ok());
+        assert!(inspect_novel_migration(handle.clone(), book.clone())
+            .await
+            .unwrap()
+            .is_some());
+        assert!(run_novel_migration(handle.clone(), false)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            fs::read_to_string(book.join("QM/chapters/第1章.md")).unwrap(),
+            "# 第1章\n\n旧正文"
+        );
+        assert!(inspect_novel_migration(handle.clone(), book)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(reserve_window_exit());
+        assert!(!marker_path.exists());
     }
 }
 
 #[tauri::command]
-pub async fn run_novel_migration(app: AppHandle, rollback: bool) -> Result<Vec<String>, String> {
+pub async fn run_novel_migration<R: Runtime>(
+    app: AppHandle<R>,
+    rollback: bool,
+) -> Result<Vec<String>, String> {
     let path = {
         let mut gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
         if gate.worker_active {

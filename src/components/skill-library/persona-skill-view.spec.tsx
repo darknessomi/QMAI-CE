@@ -24,6 +24,7 @@ vi.mock("@/commands/fs", () => ({
     io.writes += 1
     io.files.set(path, contents)
   },
+  deleteFile: async (path: string) => { io.files.delete(path) },
   // 加固后的 store 靠 fileExists 区分「索引不存在」（可安全当空索引）与
   // 「存在但读不出来」（拒绝写，绝不覆盖）。不 mock 它会掉进真实 Tauri invoke。
   fileExists: async (path: string) => io.files.has(path),
@@ -48,10 +49,11 @@ const learning = vi.hoisted(() => ({
   promoteLocal: vi.fn(async () => ({ id: "小紫" })),
   deleteSighting: vi.fn(async () => true),
   demote: vi.fn(async () => true),
+  regenerateResearch: vi.fn(async () => true),
 }))
 
 vi.mock("@/lib/novel/persona-skill-learning", () => ({
-  regeneratePersonaSkillResearch: vi.fn(async () => true),
+  regeneratePersonaSkillResearch: learning.regenerateResearch,
   promotePersonaSightingLocal: learning.promoteLocal,
   deletePersonaSighting: learning.deleteSighting,
   demotePersonaSkillToSighting: learning.demote,
@@ -267,6 +269,66 @@ describe("PersonaSkillView", () => {
     expect(readIndex().skills[0].skillRevision).toBe(2)
 
     cleanup(root, container)
+  })
+
+  it("切换自动更新只保存开关，回退时恢复上一版的正文并保留开关", async () => {
+    const dir = `${project}/.qmai/persona-skills/林清越`
+    const current = "# 林清越 · 人物 Skill\n\n## 当前状态\n\n驻守渡口。\n"
+    const previous = "# 林清越 · 人物 Skill\n\n## 当前状态\n\n正在赶往渡口。\n"
+    const history = `${dir}/references/history/r000001.md`
+    writeIndex([meta({ skillRevision: 2 })])
+    io.files.set(`${dir}/SKILL.md`, current)
+    io.files.set(history, previous)
+    const { container, root } = await renderView()
+    try {
+      await click(getButton(container, "打开档案")!)
+      await click(container.querySelector('[data-testid="persona-page-relation"]'))
+      const toggle = () => container.querySelector<HTMLInputElement>('[data-testid="persona-auto-update"]')!
+      expect(toggle().checked).toBe(true)
+      await click(toggle())
+      expect(readIndex().skills[0]).toMatchObject({ autoUpdate: false, skillRevision: 2 })
+      expect(toggle().checked).toBe(false)
+      expect(io.files.get(`${dir}/SKILL.md`)).toBe(current)
+
+      await click(container.querySelector('[data-testid="persona-skill-restore"]'))
+      expect(io.files.get(`${dir}/SKILL.md`)).toBe(previous)
+      expect(io.files.has(history)).toBe(false)
+      expect(readIndex().skills[0]).toMatchObject({ autoUpdate: false, skillRevision: 3 })
+      expect(container.querySelector<HTMLTextAreaElement>('[data-testid="persona-live-当前状态"]')?.value)
+        .toContain("正在赶往渡口。")
+      expect(container.textContent).toContain("暂无可回退版本")
+      await click(toggle())
+      expect(readIndex().skills[0]).toMatchObject({ autoUpdate: true, skillRevision: 3 })
+      expect(io.files.get(`${dir}/SKILL.md`)).toBe(previous)
+    } finally {
+      cleanup(root, container)
+    }
+  })
+
+  it("已建档的重要人物可重新整理现有研究文件并查看更新结果", async () => {
+    const directory = `${project}/.qmai/persona-skills/林清越`
+    const reference = `${directory}/references/research/voice.md`
+    writeIndex([meta({ pinned: true, hasResearch: true })])
+    io.files.set(`${directory}/SKILL.md`, "# 林清越 · 人物 Skill\n\n## 怎么说话\n\n回答简短。")
+    io.files.set(reference, "旧口吻观察")
+    learning.regenerateResearch.mockClear().mockImplementationOnce(async () => {
+      io.files.set(reference, "新口吻观察")
+      return true
+    })
+    const { container, root } = await renderView()
+    try {
+      await click(getButton(container, "打开档案")!)
+      await click(container.querySelector('[data-testid="persona-page-research"]'))
+      expect(container.textContent).toContain("旧口吻观察")
+      await click(getButton(container, "重新整理研究文件")!)
+      expect(learning.regenerateResearch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        projectPath: project, id: "林清越",
+      }))
+      expect(container.textContent).toContain("新口吻观察")
+      expect(container.textContent).not.toContain("旧口吻观察")
+    } finally {
+      cleanup(root, container)
+    }
   })
 
   it("档案页签把 SKILL.md 的分区回填成结构化字段", async () => {

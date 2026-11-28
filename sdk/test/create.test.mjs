@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createPlugin, sanitizeId } from "../create.mjs";
+import { createPlugin, main, sanitizeId } from "../create.mjs";
 import { validateDirectory } from "../validate.mjs";
 
 const CREATE_ENTRY = fileURLToPath(new URL("../create.mjs", import.meta.url));
@@ -24,6 +24,29 @@ function runCli(entry, args) {
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), `qmai-create-${prefix}-`));
 }
+
+test("CLI 保留显式 id 和名称，参数失败时不创建目录", (t) => {
+  const base = makeTempDir("cli-options");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const stdout = t.mock.method(process.stdout, "write", () => true);
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const child = join(base, "target");
+  assert.equal(main([child, "--unknown"]), 2);
+  assert.match(stderr.mock.calls.at(-1).arguments[0], /未知参数/);
+  assert.equal(main([]), 2);
+  assert.match(stderr.mock.calls.at(-1).arguments[0], /用法：/);
+  assert.equal(main([child, "--template", "invalid"]), 2);
+  assert.match(stderr.mock.calls.at(-1).arguments[0], /必须用 --template/);
+  assert.equal(existsSync(child), false);
+
+  assert.equal(main([child, "--template=content-only", "--id", "explicit-name", "--name=渡口资料"]), 0);
+  const manifest = JSON.parse(readFileSync(join(child, "plugin.json"), "utf8"));
+  assert.equal(manifest.id, "explicit-name");
+  assert.equal(manifest.name, "渡口资料");
+  assert.match(stdout.mock.calls.map(call => call.arguments[0]).join(""), /下一步/);
+  assert.equal(main([child, "--template", "content-only", "--id=existing", "--name", "不能覆盖"]), 1);
+  assert.equal(JSON.parse(readFileSync(join(child, "plugin.json"), "utf8")).name, "渡口资料");
+});
 
 test("content-only 模板：生成 → 通过校验（端到端）", () => {
   const base = makeTempDir("content");

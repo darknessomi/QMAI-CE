@@ -26,6 +26,10 @@ const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024;
 /// 一个环境变量就能把自建通道插到所有通道的最前面。
 pub const ZIP_PROXY_ENV: &str = "QMAI_PLUGIN_ZIP_PROXY";
 
+#[cfg(test)]
+tokio::task_local! {
+    static INSTALL_FIXTURE: (String, String);
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceSpec {
@@ -157,7 +161,13 @@ pub async fn resolve_default_branch(
     owner: &str,
     repo: &str,
 ) -> Option<String> {
-    resolve_default_branch_at(client, GITHUB_API_BASE, owner, repo).await
+    #[cfg(test)]
+    let fixture = INSTALL_FIXTURE.try_with(|(api, _)| api.clone()).ok();
+    #[cfg(test)]
+    let api_base = fixture.as_deref().unwrap_or(GITHUB_API_BASE);
+    #[cfg(not(test))]
+    let api_base = GITHUB_API_BASE;
+    resolve_default_branch_at(client, api_base, owner, repo).await
 }
 
 /// `resolve_default_branch` 的可注入版本：`api_base` 在测试里指向本机桩。
@@ -709,13 +719,16 @@ pub struct InstallOutcome {
 /// 完整安装：下载 → 解压到 staging → 剥掉 GitHub zip 的顶层目录 → 读清单 → 原子发布
 pub async fn install(root: &Path, raw_source: &str) -> Result<InstallOutcome, String> {
     let spec = parse_source(raw_source)?;
-    let client = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .user_agent("qmai-plugin-installer")
         // 不设总超时的话，一条卡住的代理通道会让「安装」永久挂着，用户既没进度也没法取消
         .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+        .timeout(std::time::Duration::from_secs(60));
+    #[cfg(test)]
+    let archive_fixture = INSTALL_FIXTURE.try_with(|(_, archive)| archive.clone()).ok();
+    #[cfg(test)]
+    let builder = if archive_fixture.is_some() { builder.no_proxy() } else { builder };
+    let client = builder.build().map_err(|e| e.to_string())?;
     // 用户没写 @ref 时先查真实默认分支。GitHub 上大量仓库默认是 master，
     // 猜 main 会让所有候选通道全部 404（见 SourceSpec::git_ref_defaulted 的注释）。
     let resolved_default = if spec.git_ref_defaulted {
@@ -734,6 +747,17 @@ pub async fn install(root: &Path, raw_source: &str) -> Result<InstallOutcome, St
     // 通道顺序只在 download_candidates 里定义一次，这里按通道分成两条流。
     let all_candidates = download_candidates(&spec.owner, &spec.repo, &refs);
     let (proxied_candidates, direct_candidates) = split_lanes(all_candidates);
+    #[cfg(test)]
+    let (proxied_candidates, direct_candidates) = match archive_fixture {
+        Some(base) => (
+            Vec::new(),
+            direct_candidates.into_iter().map(|(url, git_ref)| {
+                let path = url.strip_prefix(DIRECT_ZIP_ORIGIN).expect("fixture direct archive");
+                (format!("{base}/{path}"), git_ref)
+            }).collect(),
+        ),
+        None => (proxied_candidates, direct_candidates),
+    };
     let (bytes, used_ref) =
         download_racing(&client, &direct_candidates, &proxied_candidates).await?;
 
@@ -1681,6 +1705,120 @@ mod tests {
             .no_proxy()
             .build()
             .expect("构造 reqwest client")
+    }
+
+    #[tokio::test]
+    async fn remote_install_publishes_default_branch_and_never_overwrites_installed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let metadata = StubHttp::spawn(200, br#"{"default_branch":"release/test"}"#);
+        let manifest = local_manifest("remote-fixture", "1.3.0");
+        let payload = zip_with(&[
+            ("plugin-release/plugin.json", manifest.as_bytes()),
+            ("plugin-release/README.md", b"documentation fixture"),
+        ]);
+        let archive = StubHttp::spawn(200, &payload);
+        let source = "https://github.com/fixture/plugin";
+        let install_result = INSTALL_FIXTURE
+            .scope((metadata.base.clone(), archive.base.clone()), install(root.path(), source))
+            .await
+            .unwrap();
+        assert_eq!(install_result.plugin_id, "remote-fixture");
+        assert_eq!(install_result.git_ref, "release/test");
+        assert_eq!(install_result.version, "1.3.0");
+        assert_eq!(install_result.zip_sha256, format!("{:x}", Sha256::digest(&payload)));
+        assert_eq!(std::fs::read_to_string(install_result.target.join("plugin.json")).unwrap(), manifest);
+        assert!(metadata.last_request().starts_with("GET /repos/fixture/plugin "));
+        assert!(archive.last_request().starts_with("GET /fixture/plugin/zip/refs/heads/release/test "));
+        assert!(staging_residue(root.path()).is_empty());
+
+        let upgraded = local_manifest("remote-fixture", "2.0.0");
+        let other_archive = StubHttp::spawn(200, &zip_with(&[("plugin-v2/plugin.json", upgraded.as_bytes())]));
+        let error = INSTALL_FIXTURE
+            .scope((metadata.base.clone(), other_archive.base.clone()), install(root.path(), "https://github.com/fixture/plugin@v2.0.0"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("已安装"));
+        assert!(other_archive.last_request().starts_with("GET /fixture/plugin/zip/refs/tags/v2.0.0 "));
+        assert_eq!(std::fs::read_to_string(install_result.target.join("plugin.json")).unwrap(), manifest);
+        assert!(staging_residue(root.path()).is_empty());
+        assert_eq!(metadata.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn remote_install_leaves_no_partial_plugin_on_invalid_archive_layout_or_manifest() {
+        let cases: &[(&[(&str, &[u8])], &str)] = &[
+            (&[("loose.txt", b"fixture")], "一个顶层目录"),
+            (&[("plugin/README.md", b"fixture")], "缺少 plugin.json"),
+            (&[("plugin/plugin.json", b"{}")], "清单校验失败"),
+        ];
+        let metadata = StubHttp::spawn(404, b"{}");
+        for (entries, expected_error) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let archive = StubHttp::spawn(200, &zip_with(entries));
+            let error = INSTALL_FIXTURE
+                .scope((metadata.base.clone(), archive.base.clone()), install(root.path(), "https://github.com/fixture/plugin"))
+                .await
+                .unwrap_err();
+            assert!(error.contains(expected_error), "{error}");
+            assert!(archive.last_request().starts_with("GET /fixture/plugin/zip/refs/heads/main "));
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            assert!(staging_residue(root.path()).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_install_command_records_source_and_rolls_back_incompatible_plugin() {
+        use super::super::{paths, plugins_install, plugins_list, PluginsState};
+        use tauri::Manager;
+
+        const FIXTURE: &str = "QMAI_TEST_REMOTE_PLUGIN_DIRECTORY";
+        let Some(directory) = std::env::var_os(FIXTURE) else {
+            let fixture = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "plugins::installer::tests::remote_install_command_records_source_and_rolls_back_incompatible_plugin"])
+                .env_clear()
+                .env(FIXTURE, fixture.path())
+                .env(paths::HOME_ENV, fixture.path())
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+            assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+            return;
+        };
+        let directory = PathBuf::from(directory);
+        assert_eq!(paths::plugins_root(), directory);
+        let app = tauri::test::mock_builder()
+            .manage(PluginsState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = || app.state::<PluginsState>();
+        let good = local_manifest("compatible-demo", "1.0.0");
+        let bad = r#"{"schema":1,"id":"incompatible-demo","name":"测试插件","version":"1.0.0","requires":{"qmai":">=999.0.0"}}"#;
+        let good_zip = zip_with(&[("good/plugin.json", good.as_bytes())]);
+        let good_route = StubHttp::spawn(200, &good_zip);
+        let bad_route = StubHttp::spawn(200, &zip_with(&[("bad/plugin.json", bad.as_bytes())]));
+        let source = "https://github.com/fixture/compatible-demo@v1.0.0";
+        let installed = INSTALL_FIXTURE
+            .scope((good_route.base.clone(), good_route.base.clone()), plugins_install(state(), source.into()))
+            .await
+            .unwrap();
+        assert_eq!(installed.id, "compatible-demo");
+        assert!(!installed.enabled);
+        let listed = plugins_list(state()).await.unwrap();
+        assert_eq!(listed.iter().map(|plugin| plugin.id.as_str()).collect::<Vec<_>>(), ["compatible-demo"]);
+        let registry = std::fs::read_to_string(paths::registry_file(&directory)).unwrap();
+        assert!(registry.contains(source));
+        assert!(registry.contains(&format!("{:x}", Sha256::digest(&good_zip))));
+
+        let result = INSTALL_FIXTURE
+            .scope((bad_route.base.clone(), bad_route.base.clone()), plugins_install(state(), "https://github.com/fixture/incompatible-demo@v1.0.0".into()))
+            .await;
+        let error = result.err().expect("不兼容插件应被拒绝");
+        assert!(error.contains("999.0.0"), "{error}");
+        assert!(!directory.join("incompatible-demo").exists());
+        assert_eq!(std::fs::read_to_string(paths::registry_file(&directory)).unwrap(), registry);
+        assert!(staging_residue(&directory).is_empty());
     }
 
     #[tokio::test]

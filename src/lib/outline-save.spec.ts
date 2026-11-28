@@ -36,6 +36,38 @@ describe("outline save draft", () => {
     expect(draft.title).toBe("第1章-AI生成")
   })
 
+  it.each([
+    ["第 8 章 古桥夜谈\n\n本章目标：追回口令", "第8章 古桥夜谈"],
+    ["第 三 卷 城门封锁\n\n本卷任务：找出内应", "第三卷 城门封锁"],
+    ["人物小传\n\n- 姓名：陆秋\n- 身份：药商", "陆秋"],
+    ["设定说明\n\n- 作品名：东岸渡口\n- 世界观：三城各自经营渡口", "东岸渡口"],
+    ["## 全书大纲\n\n## 东岸渡口\n\n正文。", "东岸渡口"],
+  ])("没有一级标题时从正文提取语义标题 %j", (content, title) => {
+    expect(prepareOutlineSaveDraft(content, []).title).toBe(title)
+  })
+
+  it("中文和数字层级转成标题，人物属性转成 Markdown 列表", () => {
+    const content = [
+      "以下是生成结果。", "# 古城设定", "一、总览", "（一）东岸", "(二) 西岸", "2、渡口",
+      "陆秋（旅商）", "身份：暗中传信", "能力：辨认假印", "装备：纸伞", "保留段落。",
+    ].join("\n")
+    const draft = prepareOutlineSaveDraft(content, [])
+    expect(draft.title).toBe("古城设定")
+    expect(draft.content).toBe([
+      "# 古城设定", "# 一、总览", "## （一）东岸", "## (二) 西岸", "## 2、渡口",
+      "### 陆秋（旅商）", "- **身份：** 暗中传信", "- **能力：** 辨认假印", "- **装备：** 纸伞", "保留段落。",
+    ].join("\n"))
+  })
+
+  it("清理标题中的文件名保留字符，接续使用最早的未占用编号", () => {
+    const draft = prepareOutlineSaveDraft("# 东岸/渡口：风雪?\n\n山道已封。", [
+      "东岸渡口：风雪", "东岸渡口：风雪-AI生成", "东岸渡口：风雪-AI生成-2", "东岸渡口：风雪-AI生成-4",
+    ])
+    expect(draft.title).toBe("东岸渡口：风雪-AI生成-3")
+    expect(draft.content).toContain("山道已封。")
+    expect(buildClassifiedOutlineSaveRequest({ content: " \n ", sourceIntent: "写大纲" })).toBeNull()
+  })
+
   it("normalizes fenced and escaped markdown before saving", () => {
     const draft = prepareOutlineSaveDraft(
       [

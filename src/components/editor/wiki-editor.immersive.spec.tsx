@@ -2,7 +2,7 @@
 
 import { act, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { supportsFieldSizingContent, WikiEditor } from "./wiki-editor"
 
@@ -226,5 +226,92 @@ describe("WikiEditor immersive writing", () => {
 
     act(() => root.unmount())
     document.body.removeChild(container)
+  })
+
+  it("右键替换支持回绕查找、单处替换和按字面全量替换", async () => {
+    const host = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(host)
+    const save = vi.fn()
+    const heading = "# 渡口"
+    const body = "a.b 到岸，acb 离开，A.B 停泊，a.b 再航。"
+
+    try {
+      await act(async () => root.render(<WikiEditor content={`${heading}\n\n${body}`} onSave={save} immersiveWriting />))
+      const textarea = host.querySelector("textarea")!
+      await act(async () => {
+        textarea.setSelectionRange(0, 3)
+        textarea.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }))
+      })
+      const menu = host.querySelector('[role="menu"]')!
+      await act(async () => [...menu.querySelectorAll("button")].find(button => button.textContent === "替换")!.click())
+      const bar = host.querySelector("[data-find-bar]")!
+      const search = bar.querySelector<HTMLInputElement>('[aria-label="查找正文"]')!
+      const replacement = bar.querySelector<HTMLInputElement>('[aria-label="替换内容"]')!
+      expect(search.value).toBe("a.b")
+      expect(bar.textContent).toContain("1/3")
+      await act(async () => {
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }))
+        await nextFrame()
+      })
+      expect(textarea.selectionStart).toBe(body.lastIndexOf("a.b"))
+      await act(async () => {
+        bar.querySelector<HTMLButtonElement>('[aria-label="下一条"]')!.click()
+        await nextFrame()
+      })
+      expect(textarea.selectionStart).toBe(0)
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(replacement, "西岸")
+        replacement.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await act(async () => [...bar.querySelectorAll("button")].find(button => button.textContent === "替换")!.click())
+      expect(textarea.value).toBe("西岸 到岸，acb 离开，A.B 停泊，a.b 再航。")
+      await act(async () => [...bar.querySelectorAll("button")].find(button => button.textContent === "全部")!.click())
+      expect(textarea.value).toBe("西岸 到岸，acb 离开，西岸 停泊，西岸 再航。")
+      expect(save).toHaveBeenLastCalledWith(`${heading}\n\n${textarea.value}`)
+      expect(bar.textContent).toContain("未找到")
+
+      await act(async () => {
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+        await nextFrame()
+      })
+      expect(host.querySelector("[data-find-bar]")).toBeNull()
+      expect(document.activeElement).toBe(textarea)
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  it("编辑器定位审稿命中的原文，找不到时也消费定位请求", async () => {
+    const host = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(host)
+    const onHighlightHandled = vi.fn()
+    const save = vi.fn()
+    const body = "河水暴涨。船队改向东岸，守桥人准备绳索。"
+    const target = "船队改向东岸"
+    const render = (text: string, nonce: number) => root.render(
+      <WikiEditor
+        content={`# 第1章\n\n${body}`} onSave={save} immersiveWriting
+        highlightRequest={{ path: "/fixture/chapter.md", text, nonce }}
+        onHighlightHandled={onHighlightHandled}
+      />,
+    )
+    try {
+      await act(async () => render(`  ${target}  `, 1))
+      await act(async () => nextFrame())
+      const textarea = host.querySelector("textarea")!
+      expect(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)).toBe(target)
+      expect(document.activeElement).toBe(textarea)
+      expect(onHighlightHandled).toHaveBeenCalledTimes(1)
+      await act(async () => render("已经删除的片段", 2))
+      await act(async () => render("  ", 3))
+      expect(onHighlightHandled).toHaveBeenCalledTimes(3)
+      expect(textarea.value).toBe(body)
+      expect(save).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
   })
 })

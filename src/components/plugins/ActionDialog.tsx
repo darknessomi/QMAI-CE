@@ -422,6 +422,10 @@ export function ActionDialog({
   const [applying, setApplying] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
+  const fieldOptionsRef = useRef<Record<string, Array<{ value: string; label: string }>>>({})
+  const receiveFieldOptions = useCallback((key: string, options: Array<{ value: string; label: string }>) => {
+    fieldOptionsRef.current[key] = options
+  }, [])
 
   const startRun = useCallback(
     async (input: Record<string, unknown>) => {
@@ -525,7 +529,11 @@ export function ActionDialog({
   }
 
   function submitForm() {
-    const result = validateFormValues(form, values)
+    const fields = form.fields.map((field) => {
+      const options = field.optionsFrom ? fieldOptionsRef.current[field.key] : undefined
+      return options ? { ...field, options } : field
+    })
+    const result = validateFormValues({ fields }, values)
     if (!result.ok) {
       setErrors(result.errors)
       return
@@ -621,6 +629,7 @@ export function ActionDialog({
               errors={errors}
               onChange={setValues}
               loadFieldOptions={loadFieldOptions}
+              onFieldOptionsChange={receiveFieldOptions}
             />
           ) : null}
 

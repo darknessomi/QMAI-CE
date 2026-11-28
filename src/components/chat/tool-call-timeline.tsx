@@ -424,8 +424,7 @@ export function ToolCallTimeline({
   }
 
   const toggleAll = () => {
-    const newAllExpanded = !allExpanded
-    setAllExpanded(newAllExpanded)
+    setAllExpanded(!isAllExpanded)
     setExpandedMap({})
   }
 

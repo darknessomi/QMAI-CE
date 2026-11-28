@@ -393,15 +393,6 @@ describe("chat-panel post-write check integration (Stage D)", () => {
     expect(stageDBlock).toContain("if (chapterContent && !hasChapterPlanMarker && chapterProtocolValid)")
   })
 
-  it("writes the check result and meta into contextTrace.contextInfo", () => {
-    const stageDIndex = source.indexOf("=== Stage D: 写后剧情自检 ===")
-    const stageDBlock = source.slice(stageDIndex, stageDIndex + 2000)
-    expect(stageDBlock).toContain("runPostWriteCheckAI({")
-    expect(stageDBlock).toContain("postWriteCheck")
-    expect(stageDBlock).toContain("postWriteCheckMeta")
-    expect(stageDBlock).toContain("setContextInfo(contextTrace,")
-  })
-
   it("places Stage D after result protocol and before finishTrace", () => {
     const traceBlockIndex = source.indexOf("if (contextTrace && effectiveTaskRoute) {")
     expect(traceBlockIndex).toBeGreaterThan(-1)
@@ -414,13 +405,6 @@ describe("chat-panel post-write check integration (Stage D)", () => {
     expect(finishIndex).toBeGreaterThan(stageDIndex)
   })
 
-  it("does not block saving: the check only writes to contextTrace, no return or throw", () => {
-    const stageDIndex = source.indexOf("=== Stage D: 写后剧情自检 ===")
-    const stageDBlock = source.slice(stageDIndex, stageDIndex + 1200)
-    // 自检结果仅展示，不应阻止后续保存流程
-    expect(stageDBlock).not.toContain("throw ")
-    expect(stageDBlock).not.toContain("return")
-  })
 })
 
 describe("aiWorkflowMode store 读取", () => {

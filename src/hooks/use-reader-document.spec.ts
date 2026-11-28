@@ -14,6 +14,8 @@ vi.mock("@/lib/novel/outline-save-request", () => ({
 }))
 
 import { readFile, writeFileAtomic } from "@/commands/fs"
+import type { ReaderWindowKind } from "@/lib/reader-window"
+import { createDeferred } from "@/test-helpers/deferred"
 import {
   READER_AUTOSAVE_INTERVAL_MS,
   READER_DISK_POLL_MS,
@@ -36,10 +38,10 @@ const mockWriteFile = vi.mocked(writeFileAtomic)
 let container: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 
-function mountDocument(path = CHAPTER): { current: () => UseReaderDocumentResult } {
+function mountDocument(path = CHAPTER, kind: ReaderWindowKind = "chapter"): { current: () => UseReaderDocumentResult } {
   let value: UseReaderDocumentResult | null = null
   function Probe() {
-    value = useReaderDocument("chapter", path)
+    value = useReaderDocument(kind, path)
     return null
   }
   container = document.createElement("div")
@@ -77,6 +79,65 @@ afterEach(() => {
 })
 
 describe("独立窗口的文档会话", () => {
+  it("大纲伴生 HTML 保存失败可重试，保存过程中跳过重入和外部轮询", async () => {
+    const markdownPath = "C:/书/wiki/outlines/渡口.md"
+    const htmlPath = "C:/书/wiki/outlines/渡口.html"
+    const markdown = "# 渡口备忘\n\n航线保持不变。"
+    let external = "<h1>当前渡口</h1>"
+    mockReadFile.mockImplementation(async path => path === htmlPath ? external : markdown)
+    const document = mountDocument(markdownPath, "outline")
+    await settle()
+    expect(document.current().html).toBe(external)
+    expect(document.current().heading).toBe("渡口")
+
+    const draft = "<h1>夜间渡口</h1>"
+    mockWriteFile.mockRejectedValueOnce(new Error("伴生文件被锁"))
+    await act(async () => expect(await document.current().saveHtmlNow(draft)).toBe(false))
+    expect(document.current().saveState).toBe("failed")
+    expect(document.current().saveError).toBe("伴生文件被锁")
+    expect(document.current().html).toBe(external)
+
+    const slow = createDeferred()
+    mockWriteFile.mockReturnValueOnce(slow.promise)
+    let result: Promise<boolean> | undefined
+    try {
+      await act(async () => {
+        result = document.current().saveHtmlNow(draft)
+        await expect(document.current().saveHtmlNow("<h1>第二次写入</h1>")).resolves.toBe(false)
+        await expect(document.current().flushNow()).resolves.toBe(false)
+        external = "<h1>其他窗口正文</h1>"
+        await vi.advanceTimersByTimeAsync(READER_DISK_POLL_MS)
+      })
+      expect(document.current().html).toBe("<h1>当前渡口</h1>")
+      expect(document.current().saveState).toBe("saving")
+    } finally {
+      await act(async () => {
+        slow.resolve()
+        await result
+      })
+    }
+    expect(document.current().html).toBe(draft)
+    expect(document.current().saveState).toBe("saved")
+    expect(mockWriteFile.mock.calls).toEqual([[htmlPath, draft], [htmlPath, draft]])
+    await act(async () => vi.advanceTimersByTimeAsync(READER_DISK_POLL_MS))
+    expect(document.current().html).toBe(external)
+    expect(document.current().liveMarkdown).toBe(markdown)
+  })
+
+  it("没有文档路径时提示错误，独立 HTML 文件不生成第二份伴生文件", async () => {
+    const empty = mountDocument("")
+    await settle()
+    expect(empty.current().status).toBe("error")
+    expect(empty.current().loadError).toContain("缺少文档路径")
+    expect(mockReadFile).not.toHaveBeenCalled()
+    act(() => root.unmount())
+    container.remove()
+    const html = mountDocument("C:/书/wiki/outlines/设定.html", "outline")
+    await settle()
+    await expect(html.current().saveHtmlNow("<h1>修改</h1>")).resolves.toBe(false)
+    expect(mockWriteFile).not.toHaveBeenCalled()
+  })
+
   it("载入后是磁盘内容，且没有未保存标记", async () => {
     const doc = mountDocument()
     await settle()

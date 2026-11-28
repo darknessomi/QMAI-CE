@@ -5,6 +5,7 @@ import { vi } from "vitest"
 import type { TaskBreakpoint } from "@/lib/agent/task-breakpoint"
 import type { Conversation, DisplayMessage } from "@/stores/chat-store"
 import type { ConversationRunStates } from "@/lib/conversation-run-state"
+import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 
 const wikiState = {
   project: { id: "mount-spec-project", path: "C:/QMAI_C/QMAI-main", name: "测试项目" },
@@ -23,7 +24,8 @@ const wikiState = {
   aiChatModel: "openai/gpt-4o",
   chatEditModeEnabled: false,
   selectedFile: null,
-  aiWorkflowMode: "standard",
+  aiWorkflowMode: "standard" as AiWorkflowMode,
+  aiWorkflowModeBeforeDiscuss: "standard" as AiWorkflowMode,
   novelConfig: {},
   setActiveView: vi.fn(),
   setAiChatModel: vi.fn(),
@@ -177,7 +179,8 @@ interface RenderChatPanelOptions {
    * （`shouldRunNovelPrePluginChain` 的第一项），用例不再依赖真实的上下文装配，
    * 既快又不会因为磁盘 mock 的细节而变红。不传时保持 `"standard"`（原有行为）。
    */
-  aiWorkflowMode?: "fast" | "standard" | "strict"
+  aiWorkflowMode?: AiWorkflowMode
+  aiWorkflowModeBeforeDiscuss?: AiWorkflowMode
 }
 
 export async function renderChatPanel(options: RenderChatPanelOptions = {}) {
@@ -188,6 +191,7 @@ export async function renderChatPanel(options: RenderChatPanelOptions = {}) {
     : options.agentSkillConfig
   mockTaskBreakpoint = options.taskBreakpoint ?? null
   wikiState.aiWorkflowMode = options.aiWorkflowMode ?? "standard"
+  wikiState.aiWorkflowModeBeforeDiscuss = options.aiWorkflowModeBeforeDiscuss ?? "standard"
   agentConfigArgs.length = 0
 
   const activeConversationId = options.activeConversationId !== undefined

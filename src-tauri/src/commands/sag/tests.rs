@@ -6,6 +6,127 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, path::Path};
 const ORACLE: &str = include_str!("sag2_v10_oracle.json");
 
+#[test]
+fn markup_indexing_preserves_alt_text_but_omits_embedded_resources() {
+    let source = concat!(
+        "原文开头。![河岸图](assets/river.png)正文继续。\n",
+        "![码头图][  Harbor REF ]\n",
+        "[harbor ref]: assets/harbor.png\n",
+        "[ordinary]: https://example.test/reference\n",
+        "<img src='data:image/png;base64,AAAB' alt='航标图'>",
+        "<img src='image-without-alt.png'><img alt=岸线 src='second.png'>",
+        "<svg><title>不应索引的图形信息</title><svg><path /></svg></svg><svg/>",
+        "图形之后的文字。data:image/png;base64,QUJD\n",
+        "保留这段。data:image/svg+xml,%3Csvg%3E\n",
+        "<svg>未闭合图形内部的内容",
+    );
+    let ranges = text::indexable_ranges(source, Path::new("chapter.MD"));
+    let indexed = ranges
+        .iter()
+        .map(|&(start, end)| &source[start..end])
+        .collect::<String>();
+    for fragment in [
+        "原文开头。河岸图正文继续。",
+        "码头图",
+        "[ordinary]: https://example.test/reference",
+        "航标图岸线",
+        "图形之后的文字。",
+        "保留这段。",
+    ] {
+        assert!(indexed.contains(fragment), "缺少可索引文字：{fragment}");
+    }
+    for excluded in [
+        "assets/river.png",
+        "harbor ref",
+        "assets/harbor.png",
+        "AAAB",
+        "image-without-alt.png",
+        "second.png",
+        "不应索引的图形信息",
+        "QUJD",
+        "%3Csvg%3E",
+        "未闭合图形内部的内容",
+    ] {
+        assert!(!indexed.contains(excluded), "资源内容进入索引：{excluded}");
+    }
+    assert_eq!(
+        text::indexable_ranges(source, Path::new("plain.txt")),
+        vec![(0, source.len())]
+    );
+}
+
+#[test]
+fn chunking_keeps_unicode_source_coordinates_and_markdown_heading_context() {
+    let input = concat!(
+        "---\r\n",
+        "title: 元数据不进正文索引\r\n",
+        "...\r\n",
+        "# 渡口\r\n",
+        "## 夜间\r\n",
+        "城门关闭。🙂商队仍在等候。\r\n",
+        "\r\n",
+        "~~~text\r\n",
+        "不按句号。切分代码。\r\n",
+        "~~~\r\n",
+        "# 第二天\r\n",
+        "河岸升起了薄雾。",
+    );
+    let chunks = text::chunks_for_index(input, 512, Path::new("outline.md"), 1 << 20).unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].heading, "渡口 / 夜间");
+    assert_eq!(chunks[0].ranges, [(6, 6), (8, 10)]);
+    assert!(chunks[0].content.contains("不按句号。切分代码。"));
+    assert!(!chunks[0].content.contains("元数据"));
+    let span = &chunks[0].spans[0];
+    assert_eq!((span.start_line, span.start_column), (6, 1));
+    assert_eq!((span.end_line, span.end_column), (6, 14));
+    assert_eq!(&input[span.start_byte..span.end_byte], "城门关闭。🙂商队仍在等候。");
+    assert_eq!(chunks[1].heading, "第二天");
+    assert_eq!(chunks[1].content, "河岸升起了薄雾。");
+}
+
+#[test]
+fn adjacent_chunks_overlap_only_within_a_heading_and_keep_source_spans() {
+    let first = format!("{}。", "甲".repeat(80));
+    let second = format!("{}。", "乙".repeat(80));
+    let third = format!("{}。", "丙".repeat(80));
+    let source = format!("# 章首\n{first}{second}\n# 章尾\n{third}");
+    let chunks = text::chunks_for_index(&source, 160, Path::new("chapter.md"), 1 << 20).unwrap();
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].content, first);
+    assert_eq!(chunks[1].content, format!("{first}{second}"));
+    assert_eq!(chunks[1].spans[0].start_byte, chunks[0].spans[0].start_byte);
+    assert_eq!(chunks[2].content, third);
+    assert_eq!(chunks[2].heading, "章尾");
+}
+
+#[test]
+fn resource_limits_reject_large_metadata_and_keep_long_plain_text_indexable() {
+    let heading = format!("# {}\n正文。", "x".repeat(16 * 1024 + 1));
+    let error = text::chunks_for_index(&heading, 512, Path::new("oversized.md"), 1 << 20)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("标题不得超过 16 KiB"));
+
+    let error = text::chunks_for_index("简短正文。", 512, Path::new("simple.txt"), 16)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("原文件未修改，本次文件索引未写入"));
+
+    let long = format!(
+        "{}终点。",
+        "河流 ".repeat(text::MAX_INDEX_LINE_BYTES / 7 + 1)
+    );
+    let chunks = text::chunks_for_index(&long, 512, Path::new("long.txt"), 32 << 20).unwrap();
+    assert!(chunks.len() > 2);
+    assert!(chunks.first().unwrap().content.starts_with("河流 "));
+    assert!(chunks.last().unwrap().content.ends_with("终点。"));
+    assert_eq!(chunks.last().unwrap().spans.last().unwrap().end_byte, long.len());
+    for pair in chunks.windows(2) {
+        assert!(pair[0].spans.last().unwrap().end_byte >= pair[1].spans[0].start_byte);
+    }
+}
+
 fn put(root: &Path, relative: &str, content: &str) -> String {
     let p = root.join(relative);
     fs::create_dir_all(p.parent().unwrap()).unwrap();

@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-import { act } from "react"
+import { act, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ContextTracePanel } from "./context-trace-panel"
 import type { ContextTrace } from "@/lib/agent/context-trace"
 import type { ContextHubSnapshotRef } from "@/lib/context-hub/types"
+import { DEFAULT_CLASSIFICATION_CONFIG, loadProjectClassification, writeProjectClassification, type ClassificationConfig } from "@/lib/novel/classification"
+import { createDeferred } from "@/test-helpers/deferred"
+import { createTempProject } from "@/test-helpers/fs-temp"
+
+vi.mock("@/commands/fs", async (original) => ({
+  ...await original<typeof import("@/commands/fs")>(),
+  ...(await import("@/test-helpers/fs-temp")).realFs,
+}))
 
 // 上下文中控的文字摘要已按下列提交改为「用量入口 + 点击弹层」：
 // - 5c0f0a6 feat(ui): 调整章节大纲与写作界面（UiTestGenerationStats 取代旧的单行摘要）
@@ -32,16 +40,141 @@ afterEach(async () => {
 async function mountTracePanel(
   trace: ContextTrace,
   contextHubSnapshot?: ContextHubSnapshotRef,
+  props: Partial<ComponentProps<typeof ContextTracePanel>> = {},
 ): Promise<HTMLDivElement> {
   const host = document.createElement("div")
   document.body.appendChild(host)
   const root = createRoot(host)
   await act(async () => {
-    root.render(<ContextTracePanel trace={trace} contextHubSnapshot={contextHubSnapshot} />)
+    root.render(<ContextTracePanel trace={trace} contextHubSnapshot={contextHubSnapshot} {...props} />)
   })
   mountedPanels.push({ host, root })
   return host
 }
+
+const routingTrace: ContextTrace = {
+  id: "trace-route-tools", startedAt: 1, finishedAt: 8, status: "done", toolCalls: [],
+  contextInfo: {
+    intent: "write_chapter", confidence: 0.7, routeSource: "project", loadedSources: ["outline"],
+    blockedSources: ["revision"], retrievalHits: [], trimmedSections: [],
+    classificationVersion: {
+      currentVersion: "0.1.0", latestVersion: DEFAULT_CLASSIFICATION_CONFIG.version!,
+      needsUpgrade: true, upToDate: false,
+    },
+  },
+}
+
+function traceButton(host: HTMLElement, label: string) {
+  const button = [...host.querySelectorAll("button")].find((item) => item.textContent?.trim().startsWith(label))
+  if (!button) throw new Error(`找不到追踪面板操作：${label}`)
+  return button
+}
+
+describe("上下文追踪面板的修复入口", () => {
+  it("显示失败协议的预算、检索和校验详情，复制与关闭不会折叠面板", async () => {
+    const close = vi.fn()
+    const copy = vi.fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("测试剪贴板不可用"))
+      .mockResolvedValue(undefined)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } })
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const trace: ContextTrace = {
+        ...routingTrace, status: "error", errorMessage: "章节输出不完整",
+        toolCalls: [{ id: "read", name: "read_chapter", category: "read", params: { name: "上一章" }, status: "done", startedAt: 2 }],
+        contextInfo: {
+          ...routingTrace.contextInfo!, classificationVersion: undefined, confidence: 0.45,
+          loadedSources: ["recent_summaries", "chapter_content", "character_states", "foreshadowing", "timeline", "settings", "memory", "graph", "plot_tools"],
+          retrievalHits: [{ type: "chapter", title: "城门" }], contextBudget: { used: 900, limit: 1000 },
+          resultProtocol: {
+            type: "chapter", valid: false, warnings: ["正文偏短"], errors: ["缺少标题"],
+            wordCount: 90, nodeCount: 2, hasTitle: false, hasFrontmatter: true, validatedAt: 7,
+          },
+          fallbackReason: "缺少近期大纲，沿用上一章摘要",
+        },
+      }
+      const host = await mountTracePanel(trace, undefined, { onClose: close })
+      const expand = traceButton(host, "上下文追踪")
+      expect(expand.getAttribute("aria-expanded")).toBe("true")
+      for (const text of ["45%", "1 条结果", "900 / 1,000", "正文偏短", "缺少标题", "缺少近期大纲"]) expect(host.textContent).toContain(text)
+      await act(async () => traceButton(host, "复制调试信息").click())
+      expect(consoleError).toHaveBeenCalledWith("复制失败:", expect.any(Error))
+      expect(expand.getAttribute("aria-expanded")).toBe("true")
+      await act(async () => traceButton(host, "复制调试信息").click())
+      expect(JSON.parse(copy.mock.lastCall![0])).toEqual(trace)
+      expect(host.textContent).toContain("已复制")
+      expect(expand.getAttribute("aria-expanded")).toBe("true")
+      await act(async () => vi.advanceTimersByTimeAsync(2_000))
+      expect(host.textContent).not.toContain("已复制")
+
+      await act(async () => traceButton(host, "工具调用时间线").click())
+      expect(host.textContent).not.toContain("暂无工具调用记录")
+      await act(async () => expand.click())
+      expect(expand.getAttribute("aria-expanded")).toBe("false")
+      await act(async () => expand.click())
+      expect(expand.getAttribute("aria-expanded")).toBe("true")
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click())
+      expect(close).toHaveBeenCalledOnce()
+      expect(expand.getAttribute("aria-expanded")).toBe("true")
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard)
+      else Reflect.deleteProperty(navigator, "clipboard")
+      consoleError.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it("确认前保留旧路由，升级后补齐新增路由并保留定制项", async () => {
+    const project = await createTempProject("trace-classification")
+    try {
+      const old: ClassificationConfig = {
+        version: "0.1.0", routes: [{ intent: "write_chapter", required: ["outline"], optional: [], forbidden: ["revision"] }],
+      }
+      await writeProjectClassification(project.path, old)
+      const host = await mountTracePanel(routingTrace, undefined, { projectPath: project.path })
+      await act(async () => traceButton(host, "一键升级到最新版本").click())
+      expect(host.textContent).toContain("确定要升级 classification.md")
+      await act(async () => traceButton(host, "取消").click())
+      expect(await loadProjectClassification(project.path)).toEqual(old)
+
+      await act(async () => traceButton(host, "一键升级到最新版本").click())
+      await act(async () => {
+        traceButton(host, "确认升级").click()
+        await expect.poll(async () => (await loadProjectClassification(project.path))?.version).toBe(DEFAULT_CLASSIFICATION_CONFIG.version)
+      })
+      expect(host.textContent).toContain("升级成功")
+      const upgraded = await loadProjectClassification(project.path)
+      expect(upgraded?.routes).toHaveLength(DEFAULT_CLASSIFICATION_CONFIG.routes.length)
+      expect(upgraded?.routes[0]).toEqual(old.routes[0])
+    } finally {
+      await project.cleanup()
+    }
+  })
+
+  it("重建索引时禁用重复操作，支持失败后重试并切换到工具时间线", async () => {
+    const first = createDeferred<{ success: boolean; chapterCount?: number }>()
+    const rebuild = vi.fn<() => typeof first.promise>()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue({ success: true, chapterCount: 5 })
+    const host = await mountTracePanel(routingTrace, undefined, {
+      projectPath: "/library/book", retrievalIndexHasIndex: false, onRebuildRetrievalIndex: rebuild,
+    })
+    expect(host.textContent).toContain("未创建")
+    await act(async () => traceButton(host, "重建索引").click())
+    expect(traceButton(host, "重建中").disabled).toBe(true)
+    await act(async () => first.reject(new Error("索引文件不可写")))
+    expect(host.textContent).toContain("重建失败：索引文件不可写")
+    await act(async () => traceButton(host, "重建索引").click())
+    expect(rebuild).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toContain("重建成功，共 5 章")
+    await act(async () => traceButton(host, "工具调用时间线").click())
+    expect(host.textContent).toContain("暂无工具调用记录")
+    await act(async () => traceButton(host, "概览").click())
+    expect(host.textContent).toContain("检索索引")
+  })
+})
 
 function usageButton(host: HTMLElement): HTMLButtonElement {
   const button = host.querySelector<HTMLButtonElement>("button[aria-label='查看本轮用量']")

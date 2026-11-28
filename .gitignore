@@ -37,6 +37,8 @@ yarn-error.log*
 
 # === 测试源码 ===
 # 测试与 test helpers 必须纳入版本控制，不在此忽略。
+/coverage/
+*.profraw
 
 # === 根目录文档（仅本地保留）===
 /PDD.MD

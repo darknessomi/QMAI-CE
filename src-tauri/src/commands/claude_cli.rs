@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Runtime, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -43,18 +43,23 @@ pub trait CliEmitter: Clone + Send + Sync + 'static {
 }
 
 /// Tauri-based emitter that forwards to `app.emit()`.
-#[derive(Clone)]
-pub struct TauriCliEmitter {
-    app: AppHandle,
+pub struct TauriCliEmitter<R: Runtime> {
+    app: AppHandle<R>,
 }
 
-impl TauriCliEmitter {
-    pub fn new(app: AppHandle) -> Self {
+impl<R: Runtime> TauriCliEmitter<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
         Self { app }
     }
 }
 
-impl CliEmitter for TauriCliEmitter {
+impl<R: Runtime> Clone for TauriCliEmitter<R> {
+    fn clone(&self) -> Self {
+        Self::new(self.app.clone())
+    }
+}
+
+impl<R: Runtime> CliEmitter for TauriCliEmitter<R> {
     fn emit_data(&self, stream_id: &str, data: String) {
         let topic = format!("claude-cli:{stream_id}");
         let _ = self.app.emit(&topic, data);
@@ -428,8 +433,8 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
 }
 
 #[tauri::command]
-pub async fn claude_cli_spawn(
-    app: AppHandle,
+pub async fn claude_cli_spawn<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, ClaudeCliState>,
     stream_id: String,
     model: String,

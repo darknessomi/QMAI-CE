@@ -427,8 +427,8 @@ fn merge_app_state_file(
     Ok(merged)
 }
 
-fn emit_progress(
-    app: &tauri::AppHandle,
+fn emit_progress<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     operation: &str,
     stage: &str,
     current: usize,
@@ -447,8 +447,8 @@ fn emit_progress(
     );
 }
 
-fn restore_app_state_via_store(
-    app: &tauri::AppHandle,
+fn restore_app_state_via_store<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     app_state_json: &serde_json::Value,
 ) -> Result<(), String> {
     let store = app
@@ -1091,12 +1091,12 @@ fn write_backup_zip<F: Fn(&BackupProgressPayload)>(
                 .map_err(|e| format!("序列化 app-state.json 失败: {e}"))?;
             zip.write_all(&filtered_json)
                 .map_err(|e| format!("写入 app-state 到 zip 失败: {e}"))?;
-            file_count += 1;
         } else {
             zip.write_all(b"{}")
                 .map_err(|e| format!("写入空 app-state 失败: {e}"))?;
             warnings.push("app-state.json 不存在，已写入空对象".to_string());
         }
+        file_count += 1;
     }
 
     if params.include_global_config {
@@ -1754,8 +1754,8 @@ pub fn do_read_backup_manifest(zip_path: &Path) -> Result<BackupManifestPreview,
 // ── Tauri commands ───────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn export_backup(
-    app: tauri::AppHandle,
+pub async fn export_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     params: ExportParams,
 ) -> Result<ExportResult, String> {
     run_guarded("export_backup", || {
@@ -1789,8 +1789,8 @@ pub async fn export_backup(
 }
 
 #[tauri::command]
-pub async fn import_backup(
-    app: tauri::AppHandle,
+pub async fn import_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     params: ImportParams,
 ) -> Result<ImportResult, String> {
     run_guarded("import_backup", || {
@@ -1837,8 +1837,104 @@ pub async fn read_backup_manifest(zip_path: String) -> Result<BackupManifestPrev
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use tauri::{test, Listener};
+    use tauri::utils::config::AppDirectoriesOverride;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
+
+    #[tokio::test]
+    async fn desktop_backup_restores_the_live_store_and_reports_progress() {
+        let fixture = tempfile::tempdir().unwrap();
+        let directory = fixture.path().join("app");
+        let mut context = test::mock_context(test::noop_assets());
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(directory.clone()));
+        let app = test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let app = app.handle();
+        assert_eq!(app.path().app_data_dir().unwrap(), directory);
+        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let observed = events.clone();
+        app.listen("backup-progress", move |event| {
+            observed
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(event.payload()).unwrap());
+        });
+
+        let store = app
+            .store_builder(app_state::PRIMARY_FILE_NAME)
+            .disable_auto_save()
+            .build()
+            .unwrap();
+        store.set("llmConfig", serde_json::json!({"model": "archived-model"}));
+        store.set("theme", "dark");
+        let zip_path = fixture.path().join("settings.zip");
+        let export = export_backup(
+            app.clone(),
+            ExportParams {
+                save_path: zip_path.to_string_lossy().into_owned(),
+                include_global_config: true,
+                include_ui_preferences: true,
+                include_credentials: false,
+                local_storage_data: serde_json::json!({"qmai-skin": "ink"}),
+                projects: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(export.success);
+        assert!(export.total_size > 0);
+        let preview = read_backup_manifest(zip_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert!(preview.contents.global_config);
+        assert!(preview.contents.ui_preferences);
+        assert!(!preview.contents.credentials);
+        assert!(preview.projects.is_empty());
+
+        store.set("llmConfig", serde_json::json!({"model": "current-model"}));
+        store.set("theme", "light");
+        let restored = import_backup(
+            app.clone(),
+            ImportParams {
+                zip_path: zip_path.to_string_lossy().into_owned(),
+                strategy: ImportStrategy::GlobalOnly,
+                projects: None,
+                project_path_overrides: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(restored.success);
+        assert!(restored.replace_local_storage);
+        assert_eq!(
+            restored.local_storage_data,
+            Some(serde_json::json!({"qmai-skin": "ink"}))
+        );
+        assert_eq!(
+            store.get("llmConfig"),
+            Some(serde_json::json!({"model": "archived-model"}))
+        );
+        assert_eq!(store.get("theme"), Some(serde_json::json!("dark")));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join(app_state::PRIMARY_FILE_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(saved["llmConfig"]["model"], "archived-model");
+        assert_eq!(saved["theme"], "dark");
+        let events = events.lock().unwrap();
+        for operation in ["export", "import"] {
+            let last = events
+                .iter()
+                .rfind(|event| event["operation"] == operation)
+                .unwrap();
+            assert_eq!(last["stage"], "done");
+            assert_eq!(last["current"], last["total"]);
+        }
+    }
 
     fn unique_test_dir(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("qmai_backup_{name}_{}", uuid::Uuid::new_v4()))
@@ -1851,6 +1947,246 @@ mod tests {
         let mut contents = String::new();
         entry.read_to_string(&mut contents).unwrap();
         contents
+    }
+
+    fn write_fixture_backup(zip_path: &Path, entries: &[(&str, &str)]) {
+        let mut archive = ZipWriter::new(fs::File::create(zip_path).unwrap());
+        for (name, contents) in entries {
+            archive
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(contents.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+    }
+
+    #[test]
+    fn selective_import_reports_each_project_and_skips_global_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("selection.zip");
+        let manifest = serde_json::json!({
+            "backup_version": 3, "created_at": "2026-11-28T00:00:00Z", "app_version": "4.8.4",
+            "contents": { "globalConfig": true, "uiPreferences": false, "credentials": false },
+            "projects": [
+                { "id": "book-a", "name": "需要重建索引", "path": "", "sections": ["content"] },
+                { "id": "skipped", "name": "未选中", "path": "", "sections": ["content"] }
+            ]
+        });
+        write_fixture_backup(
+            &zip_path,
+            &[
+                ("manifest.json", &manifest.to_string()),
+                (
+                    "project-registry.json",
+                    r#"[{"id":"book-b","path":"old-book","name":"来自书架"}]"#,
+                ),
+                ("global/app-state.json", "故意损坏的全局设置"),
+                ("projects/book-a/QM/chapters/chapter.md", "留下这一章"),
+                ("projects/book-b/QM/chapters/chapter.md", "目标目录不可写"),
+                ("projects/skipped/QM/chapters/chapter.md", "这章未选中"),
+            ],
+        );
+        let good = temp.path().join("good");
+        let conflict = temp.path().join("conflict");
+        fs::create_dir(&conflict).unwrap();
+        fs::write(conflict.join("QM"), "现有文件不能覆盖").unwrap();
+        let updates = std::cell::RefCell::new(Vec::new());
+        let restore = |id: &str, path: &Path| ProjectRestoreInfo {
+            id: id.to_string(),
+            target_path: path.to_string_lossy().into_owned(),
+        };
+        let settings = temp.path().join("settings");
+        let result = do_import_backup(
+            ImportParams {
+                zip_path: zip_path.to_string_lossy().into_owned(),
+                strategy: ImportStrategy::Selective,
+                projects: Some(vec![restore("book-b", &conflict), restore("book-a", &good)]),
+                project_path_overrides: None,
+            },
+            &settings,
+            &temp.path().join("jev"),
+            |progress| updates.borrow_mut().push(progress.stage.clone()),
+        )
+        .unwrap();
+
+        assert!(!result.success);
+        assert_eq!(result.projects.len(), 2);
+        let failed = &result.projects[0];
+        assert_eq!(failed.name, "来自书架");
+        assert!(!failed.success);
+        assert!(failed.error.as_deref().unwrap().contains("创建父目录失败"));
+        assert_eq!(
+            fs::read_to_string(conflict.join("QM")).unwrap(),
+            "现有文件不能覆盖"
+        );
+        let restored = &result.projects[1];
+        assert!(restored.success);
+        assert_eq!(restored.id, "book-a");
+        assert_eq!(
+            fs::read_to_string(good.join("QM/chapters/chapter.md")).unwrap(),
+            "留下这一章"
+        );
+        assert!(result
+            .warnings
+            .iter()
+            .any(|message| message.contains("备份版本 3")));
+        assert!(result
+            .warnings
+            .iter()
+            .any(|message| message.contains("检索索引")));
+        assert!(result.app_state.is_none());
+        assert!(!settings.exists());
+        assert_eq!(
+            *updates.borrow(),
+            ["preparing", "restoring", "restoring", "done"]
+        );
+    }
+
+    #[test]
+    fn legacy_archive_recovers_registry_books_without_a_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("legacy.zip");
+        let old_root = temp.path().join("old");
+        let destination = temp.path().join("restored");
+        let settings = temp.path().join("settings");
+        let registry = serde_json::json!([
+            {"id": "archived", "path": old_root},
+            {"id": "missing", "path": temp.path().join("no-entries"), "name": "只存在于旧书架"},
+        ]);
+        write_fixture_backup(&zip_path, &[
+            ("project-registry.json", &registry.to_string()),
+            ("projects/archived/QM/chapters/record.md", "保存的渡口记录"),
+        ]);
+        let restored = do_import_backup(
+            ImportParams {
+                zip_path: zip_path.to_string_lossy().into_owned(),
+                strategy: ImportStrategy::Full,
+                projects: None,
+                project_path_overrides: Some(std::collections::HashMap::from([(
+                    "archived".to_string(), destination.to_string_lossy().into_owned(),
+                )])),
+            },
+            &settings,
+            &temp.path().join("jev"),
+            |_| {},
+        ).unwrap();
+
+        assert!(restored.success);
+        assert_eq!(restored.projects.len(), 1);
+        assert_eq!(restored.projects[0].id, "archived");
+        assert_eq!(restored.projects[0].name, "已恢复项目");
+        assert_eq!(fs::read_to_string(destination.join("QM/chapters/record.md")).unwrap(), "保存的渡口记录");
+        assert!(restored.warnings.iter().any(|message| message.contains("缺少 manifest.json")));
+        assert!(restored.warnings.iter().any(|message| message.contains("只存在于旧书架") && message.contains("没有数据")));
+        assert!(!old_root.exists());
+        assert!(!settings.exists());
+    }
+
+    #[test]
+    fn import_rejects_damaged_global_entries_and_reports_a_broken_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = temp.path().join("settings");
+        let jev_dir = temp.path().join("jev");
+        let zip_path = temp.path().join("settings.zip");
+        let params = || ImportParams {
+            zip_path: zip_path.to_string_lossy().into_owned(),
+            strategy: ImportStrategy::GlobalOnly,
+            projects: None,
+            project_path_overrides: None,
+        };
+        let missing = do_import_backup(params(), &settings, &jev_dir, |_| {}).unwrap();
+        assert!(!missing.success);
+        assert_eq!(missing.error.as_deref(), Some("备份文件不存在"));
+        for entry in ["manifest.json", "global/app-state.json", "global/local-storage.json"] {
+            write_fixture_backup(&zip_path, &[(entry, "invalid json")]);
+            let error = do_import_backup(params(), &settings, &jev_dir, |_| {}).unwrap_err();
+            assert!(error.contains(entry.rsplit('/').next().unwrap()), "{error}");
+            assert!(!settings.exists());
+        }
+        write_fixture_backup(&zip_path, &[("project-registry.json", "invalid json")]);
+        let result = do_import_backup(params(), &settings, &jev_dir, |_| {}).unwrap();
+        assert!(result.success);
+        assert!(result.warnings.iter().any(|message| message.contains("project-registry.json 无法解析")));
+        assert!(!jev_dir.exists());
+    }
+
+    #[test]
+    fn backup_preview_reports_absent_and_unreadable_archives() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("backup.zip");
+        assert!(do_read_backup_manifest(&zip_path)
+            .unwrap_err()
+            .contains("备份文件不存在"));
+        let params = ImportParams {
+            zip_path: zip_path.to_string_lossy().into_owned(),
+            strategy: ImportStrategy::GlobalOnly,
+            projects: None,
+            project_path_overrides: None,
+        };
+        let settings = temp.path().join("settings");
+        let jev = temp.path().join("jev");
+        let missing = do_import_backup(params.clone(), &settings, &jev, |_| {}).unwrap();
+        assert!(!missing.success);
+        assert!(missing.error.as_deref().unwrap().contains("备份文件不存在"));
+
+        fs::write(&zip_path, "无法作为压缩包读取").unwrap();
+        assert!(do_read_backup_manifest(&zip_path)
+            .unwrap_err()
+            .contains("可能已损坏"));
+        assert!(do_import_backup(params.clone(), &settings, &jev, |_| {})
+            .unwrap_err()
+            .contains("可能已损坏"));
+
+        write_fixture_backup(&zip_path, &[("project-registry.json", "{")]);
+        assert!(do_read_backup_manifest(&zip_path)
+            .unwrap_err()
+            .contains("缺少 manifest.json"));
+        let legacy = do_import_backup(params.clone(), &settings, &jev, |_| {}).unwrap();
+        assert!(legacy
+            .warnings
+            .iter()
+            .any(|message| message.contains("缺少 manifest.json")));
+        assert!(legacy
+            .warnings
+            .iter()
+            .any(|message| message.contains("project-registry.json 无法解析")));
+
+        write_fixture_backup(&zip_path, &[("manifest.json", "{")]);
+        assert!(do_read_backup_manifest(&zip_path)
+            .unwrap_err()
+            .contains("解析 manifest.json 失败"));
+        assert!(do_import_backup(params, &settings, &jev, |_| {})
+            .unwrap_err()
+            .contains("解析 manifest.json 失败"));
+        assert!(!settings.exists());
+    }
+
+    #[test]
+    fn export_to_a_directory_reports_finalization_failure_and_keeps_it_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("directory.zip");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("keep.txt"), "保留文件").unwrap();
+        let error = do_export_backup(
+            ExportParams {
+                save_path: output.to_string_lossy().into_owned(),
+                include_global_config: false,
+                include_ui_preferences: false,
+                include_credentials: false,
+                local_storage_data: serde_json::json!({}),
+                projects: vec![],
+            },
+            &temp.path().join("app-state.json"),
+            &temp.path().join("jev"),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("无法写入目标位置"));
+        assert_eq!(
+            fs::read_to_string(output.join("keep.txt")).unwrap(),
+            "保留文件"
+        );
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -2584,6 +2920,41 @@ mod tests {
             result.file_count, total_entries,
             "file_count 必须等于 zip 里真实文件条目数"
         );
+    }
+
+    #[test]
+    fn export_counts_the_empty_settings_placeholder_and_warns_about_missing_sources() {
+        let fixture = tempfile::tempdir().unwrap();
+        let target = fixture.path().join("settings.zip");
+        let absent_settings = fixture.path().join("app-state.json");
+        let absent_book = fixture.path().join("missing-book");
+        let result = do_export_backup(
+            ExportParams {
+                save_path: target.to_string_lossy().into_owned(),
+                include_global_config: false,
+                include_ui_preferences: true,
+                include_credentials: false,
+                local_storage_data: serde_json::json!({"theme": "dark"}),
+                projects: vec![ProjectBackupInfo {
+                    id: "missing".to_owned(),
+                    path: absent_book.to_string_lossy().into_owned(),
+                    name: "未连接的书籍".to_owned(),
+                    sections: vec![ProjectBackupSection::Content],
+                }],
+            },
+            &absent_settings,
+            &fixture.path().join("jev"),
+            |_| {},
+        )
+        .unwrap();
+        assert!(result.success);
+        assert!(result.warnings.iter().any(|message| message.contains("已写入空对象")));
+        assert!(result.warnings.iter().any(|message| message.contains("未连接的书籍")));
+        assert_eq!(read_zip_entry(&target, "global/app-state.json"), "{}");
+        assert!(!absent_settings.exists());
+        assert!(!absent_book.exists());
+        let archive = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+        assert_eq!(result.file_count, archive.file_names().count());
     }
 
     /// 项目的配置、身份与手工记录始终随项目备份。

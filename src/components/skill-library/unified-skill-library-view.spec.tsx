@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
+import { normalizeUserSkillConfig, type UserSkillConfig } from "@/lib/novel/user-skill-store"
 import {
   UnifiedSkillLibraryView,
   entryEnabled,
@@ -411,6 +412,85 @@ describe("UnifiedSkillLibraryView", () => {
     cleanup(root, container)
   })
 
+  it.each([
+    { suffix: "json", contents: '{"name":" 河岸文风 ","description":" 偏动作 ","content":" 去掉旁白解释 ","templateId":"custom"}' },
+    { suffix: "md", contents: "---\nname: 河岸文风\ndescription: 偏动作\n---\n\n去掉旁白解释" },
+  ])("去AI味技能按 $suffix 声明导入名称、说明和正文", async ({ suffix, contents }) => {
+    openDialogMock.mockResolvedValue(`C:/skills/外部文件.${suffix}`)
+    let stored = JSON.stringify(deAiConfig)
+    writeFileAtomicMock.mockImplementation(async (path: string, text: string) => {
+      if (path.endsWith("de-ai-skills.json")) stored = text
+    })
+    readFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("de-ai-skills.json")) return stored
+      if (path.endsWith(`外部文件.${suffix}`)) return contents
+      throw new Error("missing")
+    })
+    const { container, root } = await renderLibrary()
+    try {
+      await act(async () => getButton(container, "导入")!.click())
+      await flushEffects()
+      const [, saved] = writeFileAtomicMock.mock.calls.find(([path]) => path === "C:/project/de-ai-skills.json")!
+      const config = JSON.parse(saved)
+      expect(config.projectSkills.map(({ name }: { name: string }) => name)).toEqual(["河岸文风", "沉浸式去AI味"])
+      const imported = config.projectSkills[0]
+      expect(imported).toMatchObject({ description: "偏动作", content: "去掉旁白解释", source: "project", templateId: "custom" })
+      expect(config.defaultSkillId).toBe(imported.id)
+      expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBe(imported.id)
+    } finally {
+      cleanup(root, container)
+    }
+  })
+
+  it("去AI味技能导入读取失败和保存失败后仍可新建技能", async () => {
+    const existing = readFileMock.getMockImplementation()!
+    let stored = JSON.stringify(deAiConfig)
+    readFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("de-ai-skills.json")) return stored
+      if (path.endsWith("破损.json")) return "invalid json"
+      if (path.endsWith("空名.json")) return '{"name":" ","content":"正文"}'
+      if (path.endsWith("无正文.json")) return '{"name":"技能","content":" "}'
+      if (path.endsWith("有效.md")) return "仅调整过渡和节奏。"
+      return existing(path)
+    })
+    openDialogMock.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("C:/skills/不存在.md")
+      .mockResolvedValueOnce("C:/skills/破损.json")
+      .mockResolvedValueOnce("C:/skills/空名.json")
+      .mockResolvedValueOnce("C:/skills/无正文.json")
+      .mockResolvedValueOnce("C:/skills/有效.md")
+    writeFileAtomicMock.mockImplementation(async (path: string, text: string) => {
+      if (path.endsWith("de-ai-skills.json")) stored = text
+    }).mockRejectedValueOnce(new Error("本次写入失败"))
+    const { container, root } = await renderLibrary()
+    try {
+      const clickButton = async (label: string) => {
+        await act(async () => getButton(container, label)!.click())
+        await flushEffects()
+      }
+      await clickButton("导入")
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+      await clickButton("导入")
+      expect(container.textContent).toContain("导入去AI味 Skill 失败")
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await clickButton("导入")
+        expect(container.textContent).toContain("文件内容不是有效的去AI味 Skill")
+        expect(writeFileAtomicMock).not.toHaveBeenCalled()
+      }
+      await clickButton("导入")
+      expect(container.textContent).toContain("去AI味技能保存失败")
+      expect(entryIds(container)).toContain("de-ai:project:quiet")
+      expect(container.querySelector('[data-testid="skill-library-view"]')).toBeNull()
+      expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBeNull()
+      await clickButton("新建技能")
+      expect(useWikiStore.getState().selectedSkillLibrarySkillId).toMatch(/^project:\d+$/)
+      expect(JSON.parse(stored).projectSkills).toHaveLength(2)
+      expect(container.querySelector('[data-testid="skill-library-view"]')).not.toBeNull()
+    } finally {
+      cleanup(root, container)
+    }
+  })
+
 
   /*
    * === 文风 tab（丁-1）===
@@ -675,6 +755,78 @@ describe("UnifiedSkillLibraryView", () => {
     expect(entryIds(container)).not.toContain("writing:skill:three")
 
     cleanup(root, container)
+  })
+
+  it("写作 Skill 分类在新增、改名和确认删除后保存，归类的技能本身保留", async () => {
+    let saved = normalizeUserSkillConfig({
+      ...writingConfig,
+      categories: [{ id: "cat-cues", name: "情节线索", createdAt: 100, updatedAt: 100 }],
+      skills: [{ ...writingConfig.skills[0], categoryId: "cat-cues" }],
+    })
+    readFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("writing-skills.json")) return JSON.stringify(saved)
+      if (path.endsWith("de-ai-skills.json")) return JSON.stringify(deAiConfig)
+      throw new Error("missing fixture")
+    })
+    writeFileAtomicMock.mockImplementation(async (path: string, text: string) => {
+      expect(path).toBe("C:/project/writing-skills.json")
+      saved = JSON.parse(text) as UserSkillConfig
+    })
+    const askName = vi.spyOn(window, "prompt").mockReturnValueOnce("  场景节奏  ").mockReturnValueOnce("备用线索")
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const { container, root } = await renderLibrary()
+    try {
+      await switchToTab(container, "写作 Skill")
+      await act(async () => getButton(container, "+ 新建分类")!.click())
+      expect(chipLabels(container)).toContain("场景节奏")
+      expect(askName).toHaveBeenCalledWith("新建分类名称")
+      await act(async () => getButton(container, "情节线索")!.click())
+      await act(async () => getButton(container, "重命名")!.click())
+      expect(saved.categories).toContainEqual(expect.objectContaining({ id: "cat-cues", name: "备用线索" }))
+      expect(saved.skills.find(skill => skill.id === "skill:three")?.categoryId).toBe("cat-cues")
+
+      await act(async () => getButton(container, "删除")!.click())
+      expect(chipLabels(container)).toContain("备用线索")
+      await act(async () => getButton(container, "删除")!.click())
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(chipLabels(container)).not.toContain("备用线索")
+      expect(saved.categories.some(category => category.id === "cat-cues")).toBe(false)
+      expect(saved.skills.find(skill => skill.id === "skill:three")).toMatchObject({ name: "三翻四抖", categoryId: "" })
+    } finally {
+      askName.mockRestore()
+      confirm.mockRestore()
+      cleanup(root, container)
+    }
+  })
+
+  it("写作 Skill 导入取消时不写盘，错误 JSON 保留列表，文本可导入并打开编辑器", async () => {
+    readFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("writing-skills.json")) return JSON.stringify(writingConfig)
+      if (path.endsWith("de-ai-skills.json")) return JSON.stringify(deAiConfig)
+      if (path === "C:/fixture/坏技能.json") return "{"
+      if (path === "C:/fixture/港口叙事.txt") return "保留具体时间和地点。"
+      throw new Error("missing fixture")
+    })
+    openDialogMock.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("C:/fixture/坏技能.json")
+      .mockResolvedValueOnce("C:/fixture/港口叙事.txt")
+    const { container, root } = await renderLibrary()
+    try {
+      await switchToTab(container, "写作 Skill")
+      await act(async () => getButton(container, "导入")!.click())
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+      await act(async () => getButton(container, "导入")!.click())
+      expect(container.textContent).toContain("JSON 文件格式不正确")
+      expect(entryIds(container)).toContain("writing:skill:three")
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+      await act(async () => getButton(container, "导入")!.click())
+      expect(writeFileAtomicMock).toHaveBeenCalledExactlyOnceWith("C:/project/writing-skills.json", expect.stringContaining("港口叙事"))
+      const [, content] = writeFileAtomicMock.mock.calls[0]
+      expect(JSON.parse(content).skills).toContainEqual(expect.objectContaining({ name: "港口叙事", content: "保留具体时间和地点。" }))
+      expect(container.querySelector('[data-testid="writing-skill-library-view"]')).not.toBeNull()
+    } finally {
+      cleanup(root, container)
+    }
   })
 
   /*

@@ -588,8 +588,8 @@ pub async fn codex_cli_detect() -> Result<DetectResult, String> {
 }
 
 #[tauri::command]
-pub async fn codex_app_server_start(
-    app: AppHandle,
+pub async fn codex_app_server_start<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, CodexAppServerState>,
 ) -> Result<AppServerStartResult, String> {
     let mut process = state.process.lock().await;
@@ -722,6 +722,72 @@ pub async fn codex_app_server_stop(state: State<'_, CodexAppServerState>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn app_server_write_checks_generation_and_stop_removes_only_fixture() {
+        use tauri::{test, Manager};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("managed-runtime");
+        std::fs::create_dir(&root).unwrap();
+        let other = temp.path().join("unrelated.md");
+        std::fs::write(&other, "保留的文本").unwrap();
+        let app = test::mock_builder()
+            .manage(CodexAppServerState::default())
+            .build(test::mock_context(test::noop_assets()))
+            .unwrap();
+        let state = app.state::<CodexAppServerState>();
+        assert!(codex_app_server_write(state.clone(), 0, "{}".into())
+            .await
+            .unwrap_err()
+            .contains("未运行"));
+
+        let mut child = Command::new("node")
+            .args(["-e", "process.stdin.pipe(process.stdout)"])
+            .env_remove("NODE_OPTIONS")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+        *state.process.lock().await = AppServerProcess {
+            child: Some(child),
+            stdin: Some(stdin),
+            generation: 7,
+            cwd: Some(root.clone()),
+            root: Some(root.clone()),
+        };
+
+        let outdated = codex_app_server_write(state.clone(), 6, r#"{"id":6}"#.into())
+            .await
+            .unwrap_err();
+        assert!(outdated.contains("已重启"));
+        codex_app_server_write(state.clone(), 7, r#"{"id":7}"#.into())
+            .await
+            .unwrap();
+        codex_app_server_write(state.clone(), 7, "{\"id\":8}\n".into())
+            .await
+            .unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(3), async {
+            [
+                replies.next_line().await.unwrap().unwrap(),
+                replies.next_line().await.unwrap().unwrap(),
+            ]
+        })
+        .await
+        .unwrap();
+        assert_eq!(echoed, [r#"{"id":7}"#, r#"{"id":8}"#]);
+        codex_app_server_stop(state.clone()).await.unwrap();
+        codex_app_server_stop(state.clone()).await.unwrap();
+        assert!(!root.exists());
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "保留的文本");
+        assert!(codex_app_server_write(state, 7, "{}".into())
+            .await
+            .unwrap_err()
+            .contains("未运行"));
+    }
 
     #[test]
     fn probe_uses_dynamic_tools_and_read_only_sandbox() {

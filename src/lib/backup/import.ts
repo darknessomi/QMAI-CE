@@ -100,7 +100,10 @@ function registerRestoredProjectsOnShelf(
  * @returns 重映射表（projectId -> 新路径），如果无需重映射则返回空对象。
  *          如果用户取消选择，返回 null。
  */
-async function checkAndRemapPaths(zipPath: string): Promise<Record<string, string> | null> {
+async function checkAndRemapPaths(
+  zipPath: string,
+  selectedIds?: ReadonlySet<string>,
+): Promise<Record<string, string> | null> {
   let manifest: ProjectManifestEntry[]
   try {
     const preview = await invoke<BackupManifestPreview>("read_backup_manifest", { zipPath })
@@ -110,7 +113,7 @@ async function checkAndRemapPaths(zipPath: string): Promise<Record<string, strin
     return {}
   }
 
-  const inaccessibleProjects = manifest.filter((p) => !p.pathAccessible)
+  const inaccessibleProjects = manifest.filter((p) => !p.pathAccessible && (!selectedIds || selectedIds.has(p.id)))
 
   if (inaccessibleProjects.length === 0) {
     // 所有路径可达，无需重映射
@@ -136,9 +139,10 @@ async function checkAndRemapPaths(zipPath: string): Promise<Record<string, strin
 
   // 构建重映射表：{ projectId: "{新目录}/{原项目文件夹名}" }
   const overrides: Record<string, string> = {}
+  const basePath = normalizePath(newBaseDir).replace(/\/+$/, "")
   for (const project of inaccessibleProjects) {
     const folderName = project.path.split(/[\\/]/).filter(Boolean).pop() || project.id
-    overrides[project.id] = `${newBaseDir}\\${folderName}`
+    overrides[project.id] = `${basePath}/${folderName}`
   }
 
   return overrides
@@ -185,7 +189,8 @@ export async function importBackup(
   }
 
   // 导入前检查路径可达性，必要时弹窗让用户选择新目录
-  const pathOverrides = strategy === "global-only" ? {} : await checkAndRemapPaths(zipPath)
+  const selectedIds = strategy === "selective" ? new Set(projects?.map(project => project.id)) : undefined
+  const pathOverrides = strategy === "global-only" ? {} : await checkAndRemapPaths(zipPath, selectedIds)
   if (pathOverrides === null) {
     return {
       success: false,
@@ -200,7 +205,9 @@ export async function importBackup(
   const params: ImportParams = {
     zipPath,
     strategy,
-    projects,
+    projects: strategy === "selective"
+      ? projects?.map(project => ({ ...project, targetPath: pathOverrides[project.id] ?? project.targetPath }))
+      : projects,
     projectPathOverrides: Object.keys(pathOverrides).length > 0 ? pathOverrides : undefined,
   }
 

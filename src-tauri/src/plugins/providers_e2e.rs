@@ -31,10 +31,118 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tauri::{Listener, Manager};
+
 use super::paths;
 use super::providers;
 use super::registry::{PluginRegistry, RegistryEntry, SourceRecord};
 use super::{autostart_all, manifest, PluginsState};
+
+#[tokio::test]
+async fn provider_commands_connect_ready_plugin_and_publish_credential_refresh() {
+    let Some(fake) = FakeProvider::boot("provider-command").await else {
+        eprintln!("跳过：本机没有可执行的 node");
+        return;
+    };
+    let provider = fake.expect_ready_provider().await;
+    let FakeProvider { root: _root, state } = fake;
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = || app.state::<PluginsState>();
+    let provider_id = || PROVIDER_ID.to_owned();
+    let view = serde_json::to_value(super::plugins_providers(state()).await.unwrap()).unwrap();
+    assert_eq!(view[0]["providerId"], PROVIDER_ID);
+    assert_eq!(view[0]["ready"], true);
+    assert!(view[0].get("token").is_none());
+    let token = super::plugins_provider_auth(state(), provider_id()).await.unwrap();
+    assert!(token == provider.token, "命令返回当前登记的令牌");
+    let models = super::plugins_provider_refresh_models(state(), provider_id())
+        .await
+        .unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "good-model");
+    let client = http_client(Duration::from_secs(4));
+    let model_failure = |enabled| client.post(format!("{}/__fixture/health-fail", provider.base_url))
+        .bearer_auth(&token).json(&serde_json::json!({"models": enabled}));
+    assert!(send_request(model_failure(true)).await.status().is_success());
+    let error = super::plugins_provider_refresh_models(state(), provider_id()).await.unwrap_err();
+    assert!(error.contains("抓取模型列表失败") && error.contains("503"), "{error}");
+    let stale = serde_json::to_value(super::plugins_providers(state()).await.unwrap()).unwrap();
+    assert_eq!(stale[0]["ready"], true);
+    assert_eq!(stale[0]["models"], serde_json::to_value(&models).unwrap());
+    assert_eq!(stale[0]["lastError"], error);
+    assert!(send_request(model_failure(false)).await.status().is_success());
+    assert_eq!(serde_json::to_value(super::plugins_provider_refresh_models(state(), provider_id()).await.unwrap()).unwrap(),
+        serde_json::to_value(&models).unwrap());
+    let reloaded = serde_json::to_value(super::plugins_providers(state()).await.unwrap()).unwrap();
+    assert!(reloaded[0]["lastError"].is_null());
+
+    let balance = super::plugins_provider_call(
+        state(), provider_id(), "/v1/_qmai/balance".into(), None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(balance, serde_json::json!({"balance": 23, "currency": "credits"}));
+    let missing_capability = super::plugins_provider_call(
+        state(), provider_id(), "/v1/_qmai/checkin".into(), Some(serde_json::json!({})),
+    )
+    .await
+    .unwrap_err();
+    assert!(missing_capability.contains("返回 404"));
+
+    let (events, refreshed) = std::sync::mpsc::channel();
+    app.listen("plugin-provider-models-refreshed", move |event| {
+        events.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap()).unwrap();
+    });
+    let credential = super::plugins_provider_submit_credential(
+        app.handle().clone(),
+        state(),
+        provider_id(),
+        "import-file".into(),
+        "fixture-only".into(),
+        Some("  fixture.json  ".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(credential, serde_json::json!({"ok": true, "message": "测试配置已接收"}));
+    assert_eq!(
+        refreshed.recv_timeout(Duration::from_secs(2)).unwrap(),
+        serde_json::json!({
+            "pluginId": PLUGIN_ID, "providerId": PROVIDER_ID,
+            "ok": true, "modelCount": 2, "error": ""
+        })
+    );
+    assert!(super::plugins_provider_open_login(app.handle().clone(), state(), provider_id())
+        .await
+        .unwrap_err()
+        .contains("不需要登录"));
+    {
+        let mut registered = state().inner().providers.lock().await;
+        let configured = registered.get_mut(PROVIDER_ID).unwrap();
+        configured.auth_kind = "browser-login".into();
+        configured.settings_page = Some("/login".into());
+    }
+    assert!(!super::plugins_provider_close_login(app.handle().clone(), state(), provider_id())
+        .await
+        .unwrap());
+    refreshed.recv_timeout(Duration::from_secs(2)).unwrap();
+    super::plugins_provider_open_login(app.handle().clone(), state(), provider_id())
+        .await
+        .unwrap();
+    let label = super::login_window::window_label(PLUGIN_ID, PROVIDER_ID);
+    assert!(app.get_webview_window(&label).is_some());
+    assert!(super::plugins_provider_close_login(app.handle().clone(), state(), provider_id())
+        .await
+        .unwrap());
+    let after_close = refreshed.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(after_close["ok"], true);
+    assert_eq!(after_close["modelCount"], 2);
+    super::plugins_shutdown_all(state()).await.unwrap();
+    assert!(super::plugins_providers(state()).await.unwrap().is_empty());
+    assert!(super::plugins_provider_auth(state(), provider_id()).await.is_err());
+}
 
 /// 安装目录名 == 清单 `id`（注册表 load 会校验 key 与 entry.id 一致）。
 const PLUGIN_ID: &str = "fake-provider";

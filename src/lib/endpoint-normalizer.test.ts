@@ -1,6 +1,30 @@
 import { describe, it, expect } from "vitest"
 import { normalizeEndpoint } from "./endpoint-normalizer"
 
+describe("部署地址归一化", () => {
+  it.each([
+    ["azure", "https://proxy.example.test/openai/deployments/writer/chat/completions/?api-version=2024-10-01", "https://proxy.example.test/openai/deployments/writer"],
+    ["chat_completions", "https://writing.openai.azure.com/openai/deployments/fast/chat/completions?api-version=2024-10-01", "https://writing.openai.azure.com/openai/deployments/fast"],
+  ] as const)("%s 保留 Azure 部署路径，用独立的 API 版本设置", (mode, pasted, expected) => {
+    const actual = normalizeEndpoint(pasted, mode)
+    expect(actual).toMatchObject({ normalized: expected, changed: true })
+    expect(actual.warning).toContain("已移除末尾的 chat/completions")
+    expect(actual.warning).toContain("api-version 会使用单独的设置")
+    expect(normalizeEndpoint(expected, mode)).toEqual({ normalized: expected, changed: false, warning: undefined })
+  })
+
+  it("响应端点去除请求专用后缀，原消息端点只在兼容模式需要清理", () => {
+    expect(normalizeEndpoint("https://llm.example.test/v1/responses/", "responses")).toMatchObject({
+      normalized: "https://llm.example.test/v1", changed: true, warning: expect.stringContaining("responses"),
+    })
+    const messages = "https://llm.example.test/v1/messages"
+    expect(normalizeEndpoint(messages, "chat_completions")).toMatchObject({
+      normalized: "https://llm.example.test/v1", changed: true, warning: expect.stringContaining("Anthropic"),
+    })
+    expect(normalizeEndpoint(messages, "anthropic_messages").normalized).toBe(messages)
+  })
+})
+
 describe("normalizeEndpoint — chat_completions mode", () => {
   it("leaves a well-formed URL untouched", () => {
     const r = normalizeEndpoint("https://api.openai.com/v1", "chat_completions")

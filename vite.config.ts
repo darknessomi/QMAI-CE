@@ -111,5 +111,23 @@ export default defineConfig({
       ...configDefaults.exclude,
       "**/{dist,.worktrees,.claude,.codex-temp}/**",
     ],
+    coverage: {
+      provider: "v8",
+      include: [
+        "{src,src-tauri/migration,src-tauri/scripts,scripts,extension}/**/*.{ts,tsx,js,mjs,cjs}",
+      ],
+      exclude: [
+        "**/*.{test,spec}.{ts,tsx,js,mjs,cjs}",
+        "**/*.d.ts",
+        "src/{test,test-helpers}/**",
+        "src-tauri/migration/runtime/worker.mjs",
+        "extension/{Readability,Turndown}.js",
+        "scripts/coverage/**",
+      ],
+      reportsDirectory: "coverage/frontend",
+      reporter: ["text-summary", "json-summary", "json", "html"],
+      reportOnFailure: true,
+      autoAttachSubprocess: true,
+    },
   },
 })

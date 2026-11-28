@@ -1077,6 +1077,294 @@ mod tests {
         json!({"type": "object", "properties": {"name": {"type": "string"}, "count": {"type": "number"}, "mode": {"type": "string", "enum": ["a", "b"]}}, "required": ["name"]})
     }
 
+    fn request(proxy: &Proxy, method: &str, path: &str, token: &str, data: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{data}",
+            data.len(),
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, body.to_owned())
+    }
+
+    fn fixture_session(proxy: &Proxy, id: &str) -> Arc<Session> {
+        let tool_defs = vec![json!({"name": "read_chapter", "inputSchema": schema()})];
+        let session = Arc::new(Session {
+            id: id.into(),
+            mcp_token: format!("fixture-{id}"),
+            model: "fixture-model".into(),
+            tools: [("read_chapter".into(), schema())].into_iter().collect(),
+            tool_defs,
+            events: Mutex::new(VecDeque::new()),
+            signal: Condvar::new(),
+            pending: Mutex::new(HashMap::new()),
+            batch: Mutex::new(Vec::new()),
+            batch_generation: AtomicU64::new(0),
+            cancel: Mutex::new(None),
+            tools_enabled: Arc::new(AtomicBool::new(false)),
+            closed: AtomicBool::new(false),
+        });
+        proxy
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(id.into(), session.clone());
+        session
+    }
+
+    fn register_pending_result(
+        proxy: &Proxy,
+        session: &Session,
+        id: &str,
+    ) -> mpsc::Receiver<Result<String, String>> {
+        let (sender, receiver) = mpsc::channel();
+        session
+            .pending
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), sender);
+        proxy
+            .call_index
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), session.id.clone());
+        receiver
+    }
+
+    #[tokio::test]
+    async fn proxy_commands_reuse_listener_and_cancel_only_matching_sessions() {
+        struct Shutdown;
+        impl Drop for Shutdown {
+            fn drop(&mut self) {
+                shutdown_antigravity_agent_proxy();
+            }
+        }
+        let _shutdown = Shutdown;
+        assert_eq!(
+            antigravity_agent_cancel(vec!["unknown".into()])
+                .await
+                .unwrap(),
+            0
+        );
+        let first = antigravity_agent_proxy_ensure().await.unwrap();
+        let second = antigravity_agent_proxy_ensure().await.unwrap();
+        assert_eq!(first.base_url, second.base_url);
+        assert!(first.token == second.token);
+        let proxy = ensure_proxy().unwrap();
+        assert_eq!(
+            request(&proxy, "GET", "/health?fixture=true", "", ""),
+            (200, r#"{"ok":true}"#.into())
+        );
+        let (status, models) = request(&proxy, "GET", "/v1/models", &first.token, "");
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&models).unwrap()["data"][0]["id"],
+            DEFAULT_AGENT_MODEL
+        );
+        assert_eq!(
+            request(&proxy, "GET", "/v1/missing", &first.token, "").0,
+            404
+        );
+
+        let session = fixture_session(&proxy, "cancelled");
+        let other = fixture_session(&proxy, "retained");
+        let result = register_pending_result(&proxy, &session, "call_agy_cancelled");
+        let _second_result = register_pending_result(&proxy, &session, "call_agy_other_pending");
+        assert_eq!(
+            antigravity_agent_cancel(vec![
+                "missing".into(),
+                "call_agy_cancelled".into(),
+                "call_agy_other_pending".into()
+            ])
+            .await
+            .unwrap(),
+            1
+        );
+        assert!(result
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap_err()
+            .contains("已取消"));
+        assert!(proxy.session(&session.id).is_none());
+        assert!(proxy.session(&other.id).is_some());
+        assert_eq!(
+            antigravity_agent_cancel(vec!["call_agy_cancelled".into()])
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn mcp_endpoint_returns_capabilities_tools_and_notification_status() {
+        let proxy = start_proxy().unwrap();
+        let session = fixture_session(&proxy, "mcp-fixture");
+        let call =
+            |method, data| request(&proxy, method, "/mcp/mcp-fixture", &session.mcp_token, data);
+        assert_eq!(call("GET", "").0, 405);
+        assert_eq!(
+            call(
+                "POST",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+            )
+            .0,
+            202
+        );
+        let (status, body) = call(
+            "POST",
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+        );
+        assert_eq!(status, 200);
+        let init: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(init["id"], 1);
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["capabilities"]["tools"], json!({}));
+        let (_, body) = call("POST", r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"],
+            json!(session.tool_defs)
+        );
+        let (_, body) = call(
+            "POST",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_chapter","arguments":{"name":"第三章"}}}"#,
+        );
+        let call_result: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(call_result["result"]["isError"], true);
+        assert!(call_result["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("尚在接收分段资料"));
+        assert_eq!(call("DELETE", ""), (200, "{}".into()));
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn chat_endpoint_resumes_parked_session_and_delivers_completion_in_both_formats() {
+        let proxy = start_proxy().unwrap();
+        let usage = Usage {
+            input_tokens: 12,
+            output_tokens: 6,
+            total_tokens: 18,
+            cached_input_tokens: 4,
+            cache_write_input_tokens: 0,
+            reasoning_tokens: 2,
+        };
+        let complete =
+            |data: &str| request(&proxy, "POST", "/v1/chat/completions", &proxy.token, data);
+        assert_eq!(complete("{").0, 400);
+        for streaming in [false, true] {
+            let session = fixture_session(&proxy, "chat-fixture");
+            let result = register_pending_result(&proxy, &session, "call_agy_fixture");
+            session.push(Event::Text("渡船".into()));
+            session.push(Event::Text("停航".into()));
+            session.push(Event::Done {
+                usage: Some(usage.clone()),
+                error: None,
+            });
+            let resume = json!({"stream": streaming, "messages": [{"role": "tool", "tool_call_id": "call_agy_fixture", "content": "潮汐表已核对"}]});
+            let (status, body) = complete(&resume.to_string());
+            assert_eq!(status, 200);
+            assert_eq!(
+                result
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .unwrap(),
+                "潮汐表已核对"
+            );
+            if streaming {
+                let chunks: Vec<Value> = body
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .filter(|line| *line != "[DONE]")
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                assert_eq!(
+                    chunks[0]["choices"][0]["delta"],
+                    json!({"role": "assistant", "content": "渡船"})
+                );
+                assert_eq!(chunks[1]["choices"][0]["delta"], json!({"content": "停航"}));
+                assert_eq!(chunks[2]["choices"][0]["finish_reason"], "stop");
+                assert_eq!(
+                    chunks[2]["usage"]["prompt_tokens_details"]["cached_tokens"],
+                    4
+                );
+                assert!(body.ends_with("data: [DONE]\n\n"));
+            } else {
+                let completion: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(completion["choices"][0]["message"]["content"], "渡船停航");
+                assert_eq!(completion["choices"][0]["finish_reason"], "stop");
+                assert_eq!(completion["usage"]["total_tokens"], 18);
+            }
+            assert_eq!(complete(&resume.to_string()).0, 409);
+        }
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn mcp_tool_call_reaches_chat_client_and_receives_its_result() {
+        let proxy = start_proxy().unwrap();
+        let session = fixture_session(&proxy, "tool-roundtrip");
+        session.tools_enabled.store(true, Ordering::Release);
+        let mcp_path = "/mcp/tool-roundtrip";
+        let invalid = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "read_chapter", "arguments": {"count": 1}}
+        });
+        let (status, raw) = request(&proxy, "POST", mcp_path, &session.mcp_token, &invalid.to_string());
+        assert_eq!(status, 200);
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["result"]["isError"], true);
+        assert!(response["result"]["content"][0]["text"].as_str().unwrap().contains("缺少必填参数"));
+        assert!(session.pending.lock().unwrap().is_empty());
+
+        let parked = "call_agy_fixture_bridge";
+        let parked_receiver = register_pending_result(&proxy, &session, parked);
+        let call_proxy = proxy.clone();
+        let token = session.mcp_token.clone();
+        let arguments = json!({"name": "第三章"});
+        let call_arguments = arguments.clone();
+        let caller = thread::spawn(move || {
+            let request_body = json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "read_chapter", "arguments": call_arguments}
+            });
+            request(&call_proxy, "POST", mcp_path, &token, &request_body.to_string())
+        });
+
+        let complete = |id: &str, text: &str| {
+            let data = json!({"messages": [{"role": "tool", "tool_call_id": id, "content": text}]});
+            let (status, raw) = request(&proxy, "POST", "/v1/chat/completions", &proxy.token, &data.to_string());
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&raw).unwrap()
+        };
+        let batch = complete(parked, "继续本轮");
+        assert_eq!(parked_receiver.recv_timeout(Duration::from_secs(1)).unwrap().unwrap(), "继续本轮");
+        assert_eq!(batch["choices"][0]["finish_reason"], "tool_calls");
+        let call = &batch["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(call["function"]["name"], "read_chapter");
+        assert_eq!(serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap(), arguments);
+
+        session.push(Event::Done { usage: None, error: None });
+        let completion = complete(call["id"].as_str().unwrap(), "第三章原文在此");
+        assert_eq!(completion["choices"][0]["finish_reason"], "stop");
+        let (status, raw) = caller.join().unwrap();
+        assert_eq!(status, 200);
+        let response: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(response["id"], 2);
+        assert_eq!(response["result"]["isError"], false);
+        assert_eq!(response["result"]["content"][0]["text"], "第三章原文在此");
+        assert!(proxy.session(&session.id).is_none());
+        proxy.shutdown();
+    }
+
     #[test]
     fn validation_reports_missing_unknown_and_wrong_types() {
         assert!(validate_tool_arguments(&schema(), &json!({"name": "第3章"})).is_empty());

@@ -452,7 +452,7 @@ interface OutlineMultiAgentResumeInput {
  */
 export async function resumeOutlineMultiAgentWorkflow(
   input: OutlineMultiAgentResumeInput,
-): Promise<OutlineMultiAgentRunResult> {
+): Promise<OutlineMultiAgentRunResult & { completedResults: OutlineSubAgentResult[] }> {
   const failedPlan = input.plan.filter((task) =>
     input.failedAgentIds.includes(task.id),
   )
@@ -466,6 +466,7 @@ export async function resumeOutlineMultiAgentWorkflow(
         finalText,
         successfulAgents: input.completedResults.map((item) => item.agentId),
         failedAgents: [],
+        completedResults: input.completedResults,
         failureDetails: [],
       }
     } catch (error) {
@@ -475,6 +476,7 @@ export async function resumeOutlineMultiAgentWorkflow(
         finalText: "",
         successfulAgents: input.completedResults.map((item) => item.agentId),
         failedAgents: [],
+        completedResults: input.completedResults,
         fallbackReason: `合并 Agent 失败：${detail}`,
         failureDetails: [`合并 Agent：${detail}`],
       }
@@ -520,6 +522,7 @@ export async function resumeOutlineMultiAgentWorkflow(
       finalText: "",
       successfulAgents: [],
       failedAgents: stillFailedAgents,
+      completedResults: allSuccessful,
       fallbackReason: "续传后仍无成功结果。",
       failureDetails,
     }
@@ -532,6 +535,7 @@ export async function resumeOutlineMultiAgentWorkflow(
       finalText,
       successfulAgents: allSuccessful.map((item) => item.agentId),
       failedAgents: stillFailedAgents,
+      completedResults: allSuccessful,
       failureDetails,
     }
   } catch (error) {
@@ -541,6 +545,7 @@ export async function resumeOutlineMultiAgentWorkflow(
       finalText: "",
       successfulAgents: allSuccessful.map((item) => item.agentId),
       failedAgents: stillFailedAgents,
+      completedResults: allSuccessful,
       fallbackReason: `合并 Agent 失败：${detail}`,
       failureDetails: [...failureDetails, `合并 Agent：${detail}`],
     }

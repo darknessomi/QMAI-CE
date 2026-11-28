@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react"
+import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "@/i18n"
@@ -20,6 +20,7 @@ describe("ChatModelSelector 悬停弹窗", () => {
   let root: Root
 
   beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
     vi.useFakeTimers()
     container = document.createElement("div")
     document.body.appendChild(container)
@@ -53,6 +54,7 @@ describe("ChatModelSelector 悬停弹窗", () => {
     container.remove()
     document.querySelectorAll("[data-model-settings-panel]").forEach((node) => node.remove())
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   function render() {
@@ -117,6 +119,50 @@ describe("ChatModelSelector 悬停弹窗", () => {
     const trigger = container.querySelector<HTMLButtonElement>("button")!
     expect(trigger.textContent).not.toContain("workbuddy")
     expect(trigger.textContent).not.toContain("deepseek-v4.1-flash")
+  })
+
+  it("展开自定义提供方并选择模型，重新打开可定位选中项，Esc 不会更改选择", () => {
+    localStorage.clear()
+    useWikiStore.setState((state) => ({ providerConfigs: {
+      ...state.providerConfigs,
+      "custom-harbor": {
+        enabled: true, label: "渡口模型", apiKey: "fixture-key", baseUrl: "https://fixture.example.test/v1",
+        savedModels: [{ id: "local-chat", name: "渡口助手", model: "local-chat", createdAt: 1 }],
+      },
+    } }))
+    const change = vi.fn()
+    function Selector() {
+      const [value, setValue] = useState("deepseek/deepseek-v4-flash")
+      return <ChatModelSelector value={value} onChange={(key) => { change(key); setValue(key) }} />
+    }
+    act(() => root.render(<Selector />))
+    const trigger = container.querySelector<HTMLButtonElement>("button")!
+    const open = () => {
+      act(() => trigger.click())
+      act(() => vi.runAllTimers())
+    }
+    const group = () => document.querySelector<HTMLElement>('[data-model-group="custom-harbor"]')
+    open()
+    expect(group()).toBeNull()
+    const toggle = document.querySelector<HTMLButtonElement>('button[role="switch"]')!
+    expect(toggle.getAttribute("aria-checked")).toBe("false")
+    act(() => toggle.click())
+    const provider = group()!.querySelector<HTMLButtonElement>("button[aria-expanded]")!
+    expect(provider.textContent).toContain("渡口模型")
+    expect(provider.getAttribute("aria-expanded")).toBe("false")
+    act(() => provider.click())
+    const choice = () => group()?.querySelector<HTMLButtonElement>('button[title="local-chat"]')
+    expect(choice()?.textContent).toBe("渡口助手")
+    act(() => choice()?.click())
+    expect(change).toHaveBeenCalledExactlyOnceWith("custom-harbor/local-chat")
+    expect(trigger.textContent).toContain("渡口助手")
+    expect(group()).toBeNull()
+
+    open()
+    expect(choice()?.dataset.selected).toBe("true")
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })))
+    expect(group()).toBeNull()
+    expect(change).toHaveBeenCalledTimes(1)
   })
 
   it("鼠标进入模型按钮后弹出四项设置面板", () => {

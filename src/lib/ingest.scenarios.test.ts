@@ -9,7 +9,7 @@
  *   - expected files exist on disk with expected substrings
  *   - expected review items were injected into the review store
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest"
+import { describe, it, expect, afterAll, beforeAll, beforeEach, afterEach, vi } from "vitest"
 import path from "node:path"
 import fs from "node:fs/promises"
 import { realFs, createTempProject, readFileRaw, fileExists } from "@/test-helpers/fs-temp"
@@ -37,19 +37,17 @@ import { useReviewStore } from "@/stores/review-store"
 import { useActivityStore } from "@/stores/activity-store"
 import { useChatStore } from "@/stores/chat-store"
 
-const FIXTURES_ROOT = path.join(
-  process.cwd(),
-  "tests",
-  "fixtures",
-  "scenarios-ingest",
-)
+let fixtures: Awaited<ReturnType<typeof createTempProject>>
 
 beforeAll(async () => {
-  await fs.rm(FIXTURES_ROOT, { recursive: true, force: true })
-  await fs.mkdir(FIXTURES_ROOT, { recursive: true })
-  for (const s of ingestScenarios) {
-    await materializeScenario(s, FIXTURES_ROOT)
+  fixtures = await createTempProject("ingest-scenarios-fixtures")
+  for (const scenario of ingestScenarios) {
+    await materializeScenario(scenario, fixtures.path)
   }
+})
+
+afterAll(async () => {
+  await fixtures?.cleanup()
 })
 
 beforeEach(() => {
@@ -75,7 +73,7 @@ async function setup(scenario: IngestScenario): Promise<Ctx> {
   const tmp = await createTempProject(
     `ingest-${scenario.name.replace(/\//g, "-")}`,
   )
-  const initialWikiDir = path.join(FIXTURES_ROOT, scenario.name, "initial-wiki")
+  const initialWikiDir = path.join(fixtures.path, scenario.name, "initial-wiki")
   await copyDir(initialWikiDir, tmp.path)
 
   useWikiStore.setState({
@@ -98,11 +96,11 @@ async function setup(scenario: IngestScenario): Promise<Ctx> {
 
   // Queue up the two sequenced LLM responses
   const analysis = await fs.readFile(
-    path.join(FIXTURES_ROOT, scenario.name, "llm-analysis.txt"),
+    path.join(fixtures.path, scenario.name, "llm-analysis.txt"),
     "utf-8",
   )
   const generation = await fs.readFile(
-    path.join(FIXTURES_ROOT, scenario.name, "llm-generation.txt"),
+    path.join(fixtures.path, scenario.name, "llm-generation.txt"),
     "utf-8",
   )
   pendingResponses = [analysis, generation]

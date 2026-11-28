@@ -66,6 +66,18 @@ describe("detectLanguage", () => {
       // Mostly Chinese with a few English words
       expect(detectLanguage("机器学习 machine learning 深度学习 神经网络")).toBe("Chinese")
     })
+
+    it.each([
+      ["שלום עולם", "Hebrew"], ["বাংলা ভাষা", "Bengali"], ["தமிழ் மொழி", "Tamil"],
+      ["తెలుగు భాష", "Telugu"], ["ಕನ್ನಡ ಭಾಷೆ", "Kannada"], ["മലയാളം ഭാഷ", "Malayalam"],
+      ["ગુજરાતી ભાષા", "Gujarati"], ["ਪੰਜਾਬੀ ਭਾਸ਼ਾ", "Punjabi"], ["မြန်မာစာ", "Burmese"],
+      ["ភាសាខ្មែរ", "Khmer"], ["ພາສາລາວ", "Lao"], ["ქართული ენა", "Georgian"],
+      ["հայերեն լեզու", "Armenian"], ["አማርኛ ቋንቋ", "Amharic"], ["བོད་སྐད་", "Tibetan"],
+      ["සිංහල භාෂාව", "Sinhala"], ["東京国際空港への道", "Japanese"],
+      ["𠀀𠀁", "Chinese"],
+    ])("能识别「%s」为 %s", (text, language) => {
+      expect(detectLanguage(text)).toBe(language)
+    })
   })
 
   describe("Latin-script languages", () => {
@@ -100,6 +112,17 @@ describe("detectLanguage", () => {
 
     it("detects Portuguese with ã / ç (regression: no longer misclassified as VN)", () => {
       expect(detectLanguage("o coração do Brasil é um lugar de paz e que encanta")).toBe("Portuguese")
+    })
+
+    it.each([
+      ["ışık ve renk", "Turkish"], ["příliš žlutý kůň", "Czech"],
+      ["Aici este apă și pâine", "Romanian"], ["erdő és fű", "Hungarian"],
+      ["il mare è blu", "Italian"], ["het schip komt van zee", "Dutch"],
+      ["sjön är lugn och blå", "Swedish"], ["båten er på fjorden", "Norwegian"],
+      ["kør til Århus", "Danish"], ["järvi on tyyni ja sininen", "Finnish"],
+      ["Ini adalah kisah yang panjang", "Indonesian"], ["katika mji wa mto", "Swahili"],
+    ])("在共有的拉丁字符中用词形识别「%s」为 %s", (text, language) => {
+      expect(detectLanguage(text)).toBe(language)
     })
   })
 

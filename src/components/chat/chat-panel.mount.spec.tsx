@@ -5,8 +5,11 @@ import { agentConfigArgs, renderChatPanel } from "@/test/chat-panel-mount"
 import type { Conversation } from "@/stores/chat-store"
 import { useChatStore } from "@/stores/chat-store"
 import { chatConversationRunRegistry } from "@/lib/conversation-run-registry"
+import { AgentRunner } from "@/lib/agent/runner"
+import { stopProjectWriting } from "@/lib/mcp/stop-writing"
 import { createDirectory, deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
 import type { ReferenceToken } from "@/lib/reference/types"
+import { CHAPTER_DISCUSS_MARKER_CLOSE, CHAPTER_DISCUSS_MARKER_OPEN, type ChapterDiscussProtocol } from "@/lib/novel/chapter-discuss-protocol"
 
 const breakpoint = {
   taskId: "task_resume_1",
@@ -50,6 +53,174 @@ async function click(element: Element | null) {
  */
 
 describe("ChatPanel mount 基础设施", () => {
+  it.each([
+    { kind: "停止", status: "已停止生成。", label: "继续：保留已生成内容，从停下的地方接着写", expected: "从停下的位置" },
+    { kind: "失败", status: "出错：写作服务临时不可用", label: "继续", expected: "上一条回复在生成中途中断了" },
+  ])("$kind 后从同一会话续写，原有正文和上下文保留", async ({ status, label, expected }) => {
+    const generated = "渡船沿河岸向北走。"
+    const partial = `守灯人登上渡船。\n\n${status}`
+    const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_config, _registry, _messages, handlers) => {
+      handlers.onText(generated)
+      handlers.onDone()
+      return { finalText: generated, roundsUsed: 1, toolCalls: [] }
+    })
+    const view = await renderChatPanel({
+      activeConversationId: "continue", aiWorkflowMode: "fast",
+      messages: [
+        { id: "initial", role: "user", content: "继续渡口故事", timestamp: 1, conversationId: "continue" },
+        { id: "partial", role: "assistant", content: partial, timestamp: 2, conversationId: "continue" },
+      ],
+    })
+    try {
+      await click(view.container.querySelector(`[aria-label="${label}"]`))
+      await act(async () => await expect.poll(() => useChatStore.getState().getActiveMessages().at(-1)?.content).toBe(generated))
+      const active = useChatStore.getState().getActiveMessages()
+      expect(active).toHaveLength(4)
+      expect(active[1]).toMatchObject({ id: "partial", content: partial })
+      expect(active[2]).toMatchObject({ role: "user", content: "继续" })
+      expect(run).toHaveBeenCalledTimes(1)
+      const context = JSON.stringify(run.mock.calls[0][2])
+      expect(context).toContain("守灯人登上渡船。")
+      expect(context).toContain(expected)
+    } finally {
+      await view.unmount()
+      run.mockRestore()
+    }
+  })
+
+  it("跨项目请求不会停止当前写作，同一项目可停止仅有流式文本的会话", async () => {
+    const current = "stream-only"
+    const path = "C:/QMAI_C/QMAI-main"
+    const view = await renderChatPanel({ activeConversationId: current })
+    try {
+      expect(stopProjectWriting(path)).toBe("当前没有正在进行的写作生成。")
+      await act(async () => useChatStore.setState({ streamingContents: { [current]: "守灯人推开仓门。" } }))
+      expect(stopProjectWriting("C:/another-book")).toBe("当前没有正在进行的写作生成。")
+      expect(useChatStore.getState().streamingContents[current]).toBe("守灯人推开仓门。")
+      await act(async () => expect(stopProjectWriting(path)).toBe("已停止生成。"))
+      expect(useChatStore.getState().streamingContents[current]).toBeUndefined()
+      expect(useChatStore.getState().getActiveMessages().at(-1)?.content).toBe("守灯人推开仓门。\n\n已停止生成。")
+      expect(stopProjectWriting(path)).toBe("当前没有正在进行的写作生成。")
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it("重新生成只替换当前末轮回复，继续下一章以新消息追加", async () => {
+    const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_config, _registry, _messages, handlers) => {
+      const finalText = run.mock.calls.length === 1 ? "重试稿：守卫登船。" : "下一章：渡船靠岸。"
+      handlers.onText(finalText)
+      handlers.onDone()
+      return { finalText, roundsUsed: 1, toolCalls: [] }
+    })
+    const active = "retry-chat"
+    const other = "other-chat"
+    const existing = (id: string, role: "user" | "assistant", content: string, conversationId = active) => ({
+      id, role, content, timestamp: 1, conversationId,
+    })
+    const view = await renderChatPanel({
+      activeConversationId: active,
+      aiWorkflowMode: "fast",
+      conversations: [conversation(active, "章节会话", 100), conversation(other, "独立会话", 200)],
+      messages: [
+        existing("old-prompt", "user", "先讨论渡船规则"),
+        existing("old-answer", "assistant", "货船日落后停航。"),
+        existing("request", "user", "写一段守卫登船的正文"),
+        existing("failed-answer", "assistant", "旧草稿"),
+        existing("other-answer", "assistant", "另一对话的内容", other),
+      ],
+    })
+    try {
+      await click(view.container.querySelector('[aria-label="重新生成"]'))
+      await act(async () => expect.poll(() => useChatStore.getState().getActiveMessages().at(-1)?.content).toBe("重试稿：守卫登船。"))
+      expect(useChatStore.getState().getActiveMessages().map(message => message.content)).toEqual([
+        "先讨论渡船规则", "货船日落后停航。", "写一段守卫登船的正文", "重试稿：守卫登船。",
+      ])
+      expect(useChatStore.getState().messages).toContainEqual(existing("other-answer", "assistant", "另一对话的内容", other))
+      await click(view.container.querySelector('[aria-label="继续生成下一章"]'))
+      await act(async () => expect.poll(() => useChatStore.getState().getActiveMessages().at(-1)?.content).toBe("下一章：渡船靠岸。"))
+      const continued = useChatStore.getState().getActiveMessages()
+      expect(continued).toHaveLength(6)
+      expect(continued[3].content).toBe("重试稿：守卫登船。")
+      expect(continued[4].content).toContain("继续生成下一章正文")
+      expect(run).toHaveBeenCalledTimes(2)
+    } finally {
+      await view.unmount()
+      run.mockRestore()
+    }
+  })
+
+  it.each([
+    { action: "selected", outgoing: "按「渡船改道」写这一章", expectedPrompt: "选定方向：渡船改道" },
+    { action: "regenerated", outgoing: "换一批：重新推演后续方向", expectedPrompt: "线索追查｜渡船改道" },
+    { action: "custom", outgoing: "我的想法：让船长亲自关闸", expectedPrompt: "让船长亲自关闸" },
+  ] as const)("章节共创的 $action 操作只发送一次并锁定旧卡片", async ({ action, outgoing, expectedPrompt }) => {
+    const directions = [
+      { id: "a", storyType: "线索追查", title: "渡船改道", summary: "让船工驶往东岸，检查昨夜留下的灯标。" },
+      { id: "b", storyType: "人际冲突", title: "守卫问话", summary: "守卫先盘问过河的旅客，并把证词记在日志。" },
+      { id: "c", storyType: "意外阻拦", title: "河闸关闭", summary: "上游落石阻断河流，管事要求渡船停止航行。" },
+    ]
+    const protocol: ChapterDiscussProtocol = {
+      status: "needs_choice", module: "第2章", judgment: "港口只剩一艘渡船。", directions,
+      preferenceId: "a", preferenceReason: "能接上前文的岸边灯标。",
+    }
+    const responseProtocol = { ...protocol, directions: directions.map(direction => ({ ...direction, title: `推演：${direction.title}` })) }
+    const finalText = action === "selected"
+      ? "# 第2章 渡船改道\n\n船工拿起桨，向东岸划去。"
+      : `${CHAPTER_DISCUSS_MARKER_OPEN}\n${JSON.stringify(responseProtocol)}\n${CHAPTER_DISCUSS_MARKER_CLOSE}`
+    const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_config, _registry, _messages, callbacks) => {
+      callbacks.onText(finalText)
+      callbacks.onDone()
+      return { finalText, toolCalls: [], roundsUsed: 1 }
+    })
+    const view = await renderChatPanel({
+      activeConversationId: "discuss-chat", aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "fast",
+      messages: [{
+        id: "old-directions", role: "assistant", content: "这些是本章可行的走向。", timestamp: 1,
+        conversationId: "discuss-chat", chapterDiscussProtocol: protocol,
+      }],
+    })
+    try {
+      const card = view.container.querySelector<HTMLElement>("[data-chapter-discuss-card]")!
+      expect(card.textContent).toContain("能接上前文的岸边灯标")
+      const button = (name: string) => card.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!
+      if (action === "selected") {
+        const select = button("选定该方向开始写")
+        expect(select.disabled).toBe(true)
+        await click(card.querySelector('[role="option"]'))
+        await click(select)
+        expect(select.disabled).toBe(true)
+      } else if (action === "regenerated") {
+        await click(button("换一批"))
+      } else {
+        await click(button("其他想法"))
+        const submit = button("按这个想法重新推演")
+        expect(submit.disabled).toBe(true)
+        const idea = card.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入你的想法"]')!
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(idea, " 让船长亲自关闸 ")
+          idea.dispatchEvent(new Event("input", { bubbles: true }))
+        })
+        await click(submit)
+      }
+      await act(async () => expect.poll(() => useChatStore.getState().runStates["discuss-chat"]?.status).toBe("idle"))
+      const active = useChatStore.getState().getActiveMessages()
+      expect(active[0].chapterDiscussDecision).toBe(action)
+      expect(active.filter(message => message.role === "user")).toMatchObject([{ content: outgoing }])
+      expect(button("换一批").disabled).toBe(true)
+      expect(run).toHaveBeenCalledOnce()
+      const userPrompt = run.mock.calls[0][2].filter(message => message.role === "user").map(({ content }) => (
+        typeof content === "string" ? content : content.filter(block => block.type === "text").map(block => block.text).join("\n")
+      )).join("\n")
+      expect(userPrompt).toContain(expectedPrompt)
+      if (action === "selected") expect(active.at(-1)?.content).toContain("向东岸划去")
+      else expect(active.at(-1)?.chapterDiscussProtocol?.directions[0]?.title).toBe("推演：渡船改道")
+    } finally {
+      await view.unmount()
+      run.mockRestore()
+    }
+  })
+
   it("根据当前会话是否已发送用户消息控制新建对话按钮", async () => {
     const first = await renderChatPanel()
     expect((first.container.querySelector(".qmai-new-conversation-button") as HTMLButtonElement).disabled).toBe(false)

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createDeferred } from "@/test-helpers/deferred"
 
 const mocks = vi.hoisted(() => ({
   buildContextPackMock: vi.fn(),
@@ -11,12 +12,13 @@ const mocks = vi.hoisted(() => ({
   readFileMock: vi.fn(async (_path: string) => ""),
   outlineSnapshotExistsMock: vi.fn(),
   outlineStore: {
-    tasks: [] as Array<{ id: string; projectPath: string; outlinePath: string | null; status: string; message: string; error: string | null; updatedAt: number }>,
-    createTask: vi.fn((input: { projectPath: string; outlinePath?: string | null }) => {
+    tasks: [] as Array<{ id: string; projectPath: string; kind?: string; outlinePath: string | null; status: string; message: string; error: string | null; updatedAt: number }>,
+    createTask: vi.fn((input: { projectPath: string; outlinePath?: string | null; kind?: string }) => {
       const id = `outline-task-${mocks.outlineStore.tasks.length + 1}`
       mocks.outlineStore.tasks.unshift({
         id,
         projectPath: input.projectPath,
+        kind: input.kind,
         outlinePath: input.outlinePath ?? null,
         status: "ingesting",
         message: "",
@@ -31,10 +33,10 @@ const mocks = vi.hoisted(() => ({
     }),
   },
   importProgressStore: {
-    tasks: [] as Array<{ id: string; abortController?: AbortController }>,
-    startTask: vi.fn((input: { abortController?: AbortController }) => {
+    tasks: [] as Array<{ id: string; projectPath?: string; kind?: string; status?: string; abortController?: AbortController }>,
+    startTask: vi.fn((input: { projectPath?: string; kind?: string; abortController?: AbortController }) => {
       const id = `import-progress-${mocks.importProgressStore.tasks.length + 1}`
-      mocks.importProgressStore.tasks.unshift({ id, abortController: input.abortController })
+      mocks.importProgressStore.tasks.unshift({ id, ...input, status: "running" })
       return id
     }),
     updateTask: vi.fn(),
@@ -111,8 +113,10 @@ import {
   assertOutlineIngestLlmReady,
   formatBulkOutlineIngestResult,
   OutlineIngestNotReadyError,
+  reconcileStaleOutlineIngestTasks,
   runBulkOutlineIngest,
   runOutlineIngestPaths,
+  startOutlineIngestTask,
 } from "./outline-generation"
 
 describe("bulk outline ingest", () => {
@@ -302,5 +306,78 @@ describe("bulk outline ingest", () => {
     expect(mocks.ingestOutlineMock).toHaveBeenCalledTimes(1)
     expect(mocks.ingestOutlineMock.mock.calls[0]?.[1]).toContain("b.md")
     expect(mocks.ingestOutlineMock.mock.calls[0]?.[1]).not.toContain("a.md")
+  })
+
+  it("取消批量提取时不启动其他文件，不同步已返回的快照", async () => {
+    const started = createDeferred()
+    const finish = createDeferred()
+    const snapshot = { chapterId: "outline-a", chapterNumber: -1 }
+    mocks.ingestOutlineMock.mockImplementation(async () => {
+      if (mocks.ingestOutlineMock.mock.calls.length === 2) started.resolve()
+      await finish.promise
+      return { snapshot, truncated: false, failureReason: null }
+    })
+    const paths = ["a", "b", "c"].map(name => `E:/Novel/wiki/outlines/${name}.md`)
+    const onProgressTaskStarted = vi.fn()
+    const job = runOutlineIngestPaths("E:/Novel", paths, { onProgressTaskStarted })
+    await started.promise
+    const progress = mocks.importProgressStore.tasks[0]
+    progress.abortController!.abort()
+    finish.resolve()
+
+    expect(await job).toEqual({ total: 3, succeeded: 0, failed: 0, cancelled: true, failures: [] })
+    expect(formatBulkOutlineIngestResult(await job)).toContain("取消")
+    expect(onProgressTaskStarted).toHaveBeenCalledExactlyOnceWith(progress.id)
+    expect(mocks.ingestOutlineMock).toHaveBeenCalledTimes(2)
+    expect(mocks.syncSnapshotToMemoryMock).not.toHaveBeenCalled()
+    expect(mocks.refreshProjectStateMock).not.toHaveBeenCalled()
+    expect(mocks.outlineStore.tasks.every(task => task.status === "error" && task.error?.includes("取消"))).toBe(true)
+    expect(mocks.importProgressStore.finishTask).toHaveBeenCalledExactlyOnceWith(progress.id, "cancelled", expect.objectContaining({ completed: 0 }))
+  })
+
+  it("分段快照同步失败保留对应文件和原因，其余截断提示随成功结果保留", async () => {
+    const a = "E:/Novel/wiki/outlines/a.md"
+    const b = "E:/Novel/wiki/outlines/b.md"
+    const checkpoint = "E:/Novel/.qmai/progress/a.json"
+    const aSnapshot = { chapterId: "outline-a", chapterNumber: -1 }
+    mocks.ingestOutlineMock.mockResolvedValueOnce({ snapshot: aSnapshot, checkpointPath: checkpoint, truncated: false })
+      .mockResolvedValueOnce({ snapshot: { chapterId: "outline-b", chapterNumber: -2 }, truncated: true, bodyLength: 120, originalLength: 500, bodyBudget: 180 })
+    mocks.syncSnapshotToMemoryMock.mockRejectedValueOnce("快照文件无法写入")
+    const result = await runOutlineIngestPaths("E:/Novel", [a, b])
+    expect(result).toMatchObject({ total: 2, succeeded: 1, failed: 1, failures: [{ path: a, reason: "快照文件无法写入" }] })
+    expect(mocks.syncSnapshotToMemoryMock).toHaveBeenNthCalledWith(1, "E:/Novel", aSnapshot, {
+      deferDerivedRebuild: true, outlineExtraction: { filePath: a, checkpointPath: checkpoint },
+    })
+    expect(mocks.outlineStore.tasks.find(task => task.outlinePath === b)).toMatchObject({ status: "done", message: expect.stringContaining("120") })
+    expect(mocks.refreshProjectStateMock).toHaveBeenCalledExactlyOnceWith("E:/Novel")
+  })
+
+  it.each([
+    { status: "done", response: { snapshot: { chapterNumber: -1 }, truncated: true, bodyLength: 30, originalLength: 90, bodyBudget: 50 } },
+    { status: "error", response: { snapshot: null, failureReason: "no_llm" } },
+    { status: "error", response: { snapshot: null, failureReason: "parse_failed" } },
+  ])("单文件任务将结果同步到进度面板（$status）", async ({ response, status }) => {
+    mocks.ingestOutlineMock.mockResolvedValueOnce(response)
+    const path = "E:/Novel/wiki/outlines/主要大纲.md"
+    const id = startOutlineIngestTask("E:/Novel", path)
+    await expect.poll(() => mocks.outlineStore.tasks.find(task => task.id === id)?.status).toBe(status)
+    expect(mocks.importProgressStore.startTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectPath: "E:/Novel", total: 1, kind: "outline" }))
+    expect(mocks.importProgressStore.finishTask).toHaveBeenCalledExactlyOnceWith(
+      "import-progress-1", status, expect.objectContaining({ completed: response.snapshot ? 1 : 0, total: 1 }),
+    )
+    expect(mocks.refreshProjectStateMock).toHaveBeenCalledTimes(response.snapshot ? 1 : 0)
+  })
+
+  it("重启清理只关闭当前项目的孤立摄取任务，实际运行时保留任务", () => {
+    const local = mocks.outlineStore.createTask({ projectPath: "E:/Novel", kind: "ingest", outlinePath: "E:/Novel/卷纲.md" })
+    const other = mocks.outlineStore.createTask({ projectPath: "E:/Other", kind: "ingest", outlinePath: "E:/Other/卷纲.md" })
+    mocks.importProgressStore.startTask({ projectPath: "E:/Novel", kind: "outline" })
+    reconcileStaleOutlineIngestTasks("E:/Novel")
+    expect(mocks.outlineStore.tasks.find(task => task.id === local)?.status).toBe("ingesting")
+
+    mocks.importProgressStore.tasks = []
+    reconcileStaleOutlineIngestTasks("E:/Novel")
+    expect(mocks.outlineStore.tasks.find(task => task.id === local)).toMatchObject({ status: "error", error: expect.stringContaining("取消") })
+    expect(mocks.outlineStore.tasks.find(task => task.id === other)?.status).toBe("ingesting")
   })
 })

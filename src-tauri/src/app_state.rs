@@ -284,8 +284,8 @@ pub fn prepare_app_state_store<R: Runtime>(app: &AppHandle<R>) {
 }
 
 #[tauri::command]
-pub async fn write_app_state_atomic(
-    app: AppHandle,
+pub async fn write_app_state_atomic<R: Runtime>(
+    app: AppHandle<R>,
     entries: Value,
 ) -> Result<(), String> {
     let dir = app
@@ -340,7 +340,9 @@ fn scrub_legacy_file(path: &Path, keys: &[&str]) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn clear_legacy_retrieval_credentials(app: AppHandle) -> Result<bool, String> {
+pub async fn clear_legacy_retrieval_credentials<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _write = LIVE_STATE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let dir = app.path().app_data_dir().map_err(|_| "无法定位应用配置目录")?;
@@ -364,6 +366,103 @@ pub async fn clear_legacy_retrieval_credentials(app: AppHandle) -> Result<bool, 
 mod tests {
     use super::*;
     use crate::atomic_file::write_bytes_atomically_with_replace;
+    use serde_json::json;
+    use tauri::test;
+    use tauri::utils::config::AppDirectoriesOverride;
+
+    #[tokio::test]
+    async fn cleanup_keeps_primary_untouched_if_backup_cannot_be_opened_and_can_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut context = test::mock_context(test::noop_assets());
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(dir.to_path_buf()));
+        let app = test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .build(context).unwrap();
+        let entries = json!({"embeddingConfig":{"model":"old"},"llmConfig":{"model":"active"}}).to_string();
+        let primary = dir.join(PRIMARY_FILE_NAME);
+        let backup = dir.join(BAK_FILE_NAME);
+        fs::write(&primary, &entries).unwrap();
+        fs::write(&backup, "malformed archive").unwrap();
+
+        let error = clear_legacy_retrieval_credentials(app.handle().clone()).await.unwrap_err();
+        assert!(error.contains(BAK_FILE_NAME) && error.contains("可重试"), "{error}");
+        assert_eq!(fs::read_to_string(&primary).unwrap(), entries);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "malformed archive");
+
+        fs::write(&backup, &entries).unwrap();
+        assert!(clear_legacy_retrieval_credentials(app.handle().clone()).await.unwrap());
+        for path in [&primary, &backup] {
+            let cleaned: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(cleaned, json!({"llmConfig":{"model":"active"}}));
+        }
+        assert!(!clear_legacy_retrieval_credentials(app.handle().clone()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn desktop_state_cleanup_rejects_delayed_copies_of_retired_configuration() {
+        let fixture = tempfile::tempdir().unwrap();
+        let directory = fixture.path();
+        let mut context = test::mock_context(test::noop_assets());
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(directory.to_path_buf()));
+        let app = test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let app = app.handle();
+        assert_eq!(app.path().app_data_dir().unwrap(), directory);
+
+        let captured = json!({
+            "multimodalConfig": {"model": "obsolete-caption"},
+            "rerankConfig": {"model": "obsolete-reranker"},
+            "embeddingConfig": {"model": "obsolete-embedding"},
+            "projectRerankConfigs": {"book": {"model": "obsolete-project-reranker"}},
+            "llmConfig": {"model": "current-model"},
+            "theme": "dark"
+        });
+        let primary = directory.join(PRIMARY_FILE_NAME);
+        let backup = directory.join(BAK_FILE_NAME);
+        write_value(&backup, &captured).unwrap();
+        fs::write(&primary, "{").unwrap();
+        prepare_app_state_store(app);
+        let stored = open_app_state_store(app).unwrap();
+        assert_eq!(stored.get("theme"), Some(json!("dark")));
+        assert!(stored.has("rerankConfig"));
+        assert!(!stored.has("multimodalConfig"));
+        let read = |file: &Path| serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap();
+        assert!(read(&primary).get("multimodalConfig").is_none());
+        assert!(read(&backup).get("multimodalConfig").is_none());
+
+        assert!(clear_legacy_retrieval_credentials(app.clone())
+            .await
+            .unwrap());
+        assert!(!clear_legacy_retrieval_credentials(app.clone())
+            .await
+            .unwrap());
+        for retired in LEGACY_RETRIEVAL_KEYS {
+            assert!(!stored.has(retired));
+        }
+        let mut old_snapshot = captured.clone();
+        old_snapshot
+            .as_object_mut()
+            .unwrap()
+            .remove("multimodalConfig");
+        old_snapshot["theme"] = json!("light");
+        write_app_state_atomic(app.clone(), old_snapshot)
+            .await
+            .unwrap();
+        let expected = json!({"llmConfig": {"model": "current-model"}, "theme": "light"});
+        assert_eq!(read(&primary), expected);
+        assert_eq!(read(&backup), expected);
+
+        stored.set("theme", "green");
+        persist_app_state_before_exit(app);
+        let expected = json!({"llmConfig": {"model": "current-model"}, "theme": "green"});
+        assert_eq!(read(&primary), expected);
+        assert_eq!(read(&backup), expected);
+    }
 
     #[test]
     fn scrub_image_caption_settings_preserves_other_credentials() {
@@ -426,6 +525,86 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.starts_with("app-state.json.corrupt-"))
             .collect()
+    }
+
+    #[test]
+    fn new_profiles_do_not_create_placeholder_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(recover_app_state_file(root).action, RecoverAction::Unchanged);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        assert!(persist_app_state_object(root, &serde_json::json!(["not an object"])).is_err());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+
+        let defaults = serde_json::json!({"recentProjects": [], "providerConfigs": {}, "lastProject": null});
+        persist_app_state_object(root, &defaults).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(root.join(PRIMARY_FILE_NAME)).unwrap()).unwrap(),
+            defaults
+        );
+        assert!(!root.join(BAK_FILE_NAME).exists());
+        assert_eq!(recover_app_state_file(root).action, RecoverAction::Unchanged);
+    }
+
+    #[test]
+    fn recovers_a_missing_primary_without_quarantining_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backup = r#"{"recentProjects":[{"path":"/book","name":"正文"}]}"#;
+        write_raw(root, BAK_FILE_NAME, backup);
+
+        let result = recover_app_state_file(root);
+        assert_eq!(result.action, RecoverAction::RestoredFromBak);
+        assert_eq!(corrupt_names(root), Vec::<String>::new());
+        assert_eq!(read(root, BAK_FILE_NAME), backup);
+        let restored: Value = serde_json::from_str(&read(root, PRIMARY_FILE_NAME)).unwrap();
+        assert_eq!(restored["recentProjects"][0]["name"], "正文");
+    }
+
+    #[test]
+    fn recovery_keeps_legacy_nonempty_state_and_quarantines_unreadable_primary() {
+        for saved in [json!("/book"), json!(true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            let state = json!({"lastProject": saved});
+            fs::create_dir(dir.join(PRIMARY_FILE_NAME)).unwrap();
+            write_value(&dir.join(BAK_FILE_NAME), &state).unwrap();
+            let report = recover_app_state_file(dir);
+            assert_eq!(report.action, RecoverAction::RestoredFromBak);
+            assert_eq!(serde_json::from_slice::<Value>(&fs::read(dir.join(PRIMARY_FILE_NAME)).unwrap()).unwrap(), state);
+            let quarantined = corrupt_names(dir);
+            assert_eq!(quarantined.len(), 1);
+            assert!(dir.join(&quarantined[0]).is_dir());
+        }
+    }
+
+    #[test]
+    fn healthy_primary_and_backup_remain_untouched_after_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let primary = r#"{"llmConfig":{"model":"new"}}"#;
+        let backup = r#"{"llmConfig":{"model":"old"}}"#;
+        write_raw(root, PRIMARY_FILE_NAME, primary);
+        write_raw(root, BAK_FILE_NAME, backup);
+
+        assert_eq!(recover_app_state_file(root).action, RecoverAction::Unchanged);
+        assert_eq!(read(root, PRIMARY_FILE_NAME), primary);
+        assert_eq!(read(root, BAK_FILE_NAME), backup);
+    }
+
+    #[test]
+    fn backup_refresh_failure_keeps_valid_primary_and_diagnoses_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let primary = r#"{"llmConfig":{"model":"kept"}}"#;
+        write_raw(root, PRIMARY_FILE_NAME, primary);
+        fs::create_dir(root.join(BAK_FILE_NAME)).unwrap();
+
+        let report = recover_app_state_file(root);
+        assert_eq!(report.action, RecoverAction::Unchanged);
+        assert!(report.message.contains("刷新 app-state.json.bak 失败"));
+        assert_eq!(read(root, PRIMARY_FILE_NAME), primary);
+        assert!(root.join(BAK_FILE_NAME).is_dir());
     }
 
     #[test]

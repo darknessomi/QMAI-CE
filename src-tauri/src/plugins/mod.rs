@@ -1776,8 +1776,8 @@ pub async fn plugins_provider_refresh_models(
 /// 关窗后会自动重新探活 + 重抓模型（见 `login_window::open_provider_window`），
 /// 用户登录完不必回设置页手动点「刷新模型」。
 #[tauri::command]
-pub async fn plugins_provider_open_login(
-    app: tauri::AppHandle,
+pub async fn plugins_provider_open_login<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, PluginsState>,
     provider_id: String,
 ) -> Result<(), String> {
@@ -1814,8 +1814,8 @@ pub async fn plugins_provider_open_login(
 /// 用「第一个登记的 provider」定位窗口：本插件通常只登记一个。传入 `provider_id`
 /// 是为了将来多 provider 时能定向 —— 但权限检查保证只能关自己的。
 #[tauri::command]
-pub async fn plugins_provider_close_login(
-    app: tauri::AppHandle,
+pub async fn plugins_provider_close_login<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, PluginsState>,
     provider_id: String,
 ) -> Result<bool, String> {
@@ -1966,8 +1966,8 @@ const PROVIDER_CREDENTIAL_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// （刷新发生在后端，界面手里还是提交前的快照），而 emit 需要 AppHandle。
 /// 它由 Tauri 注入，前端 invoke 时不需要传。
 #[tauri::command]
-pub async fn plugins_provider_submit_credential(
-    app: tauri::AppHandle,
+pub async fn plugins_provider_submit_credential<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, PluginsState>,
     provider_id: String,
     kind: String,
@@ -2284,6 +2284,9 @@ async fn refresh_provider_models(
 // 会跑到（不是 `tests/` 下的集成测试）。
 #[cfg(test)]
 mod providers_e2e;
+
+#[cfg(test)]
+mod commands_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3124,33 +3127,29 @@ rl.on("line", (line) => {
             .await
             .expect("真实 Node 插件应完成握手");
 
-        {
-            // 工具清单来自快照（启动后不再变化），不碰句柄锁。
-            let tools = {
-                let running = state.running.lock().await;
-                running
-                    .get(id)
-                    .expect("启动后应有运行句柄")
-                    .tools
-                    .clone()
-            };
-            assert_eq!(tools.len(), 1);
-            assert_eq!(tools[0].name, "echo");
+        use tauri::Manager;
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<PluginsState>();
+        let tools = plugins_tools(state.clone()).await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "echo");
+        assert_eq!(tools[0].plugin_id, id);
 
-            // 真正调用时才锁这一个插件。
-            let result = invoke_tool_with_timeout(
-                &state,
-                id,
-                "echo",
-                &json!({ "text": "你好" }),
-                std::time::Duration::from_secs(5),
-            )
-            .await
-            .expect("tools/call 应返回文本");
-            assert_eq!(result, "你好");
-        }
+        let payload = json!({ "text": "你好" });
+        let (first, second) = tokio::join!(
+            plugins_invoke_tool(state.clone(), id.into(), "echo".into(), payload),
+            plugins_invoke_tool(state.clone(), id.into(), "echo".into(), json!({"text": "下一条"}))
+        );
+        assert_eq!(first.unwrap(), "你好");
+        assert_eq!(second.unwrap(), "下一条");
 
-        stop_plugin(&state, id).await;
+        plugins_shutdown_all(state.clone()).await.unwrap();
+        assert!(plugins_tools(state.clone()).await.unwrap().is_empty());
+        assert!(plugins_invoke_tool(state.clone(), id.into(), "echo".into(), json!({}))
+            .await.unwrap_err().contains("未运行"));
         assert!(
             state.running.lock().await.is_empty(),
             "停用后 running 表必须为空"

@@ -7,6 +7,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Deserialize)]
 struct Projection {
     files: Vec<ProjectedFile>,

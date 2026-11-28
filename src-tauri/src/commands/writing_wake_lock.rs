@@ -107,7 +107,10 @@ fn create_system_wake_lock() -> Result<SystemAssertions, String> {
     })
 }
 
-fn run_worker(receiver: mpsc::Receiver<WorkerCommand>) {
+fn run_worker<T>(
+    receiver: mpsc::Receiver<WorkerCommand>,
+    mut create_assertion: impl FnMut() -> WorkerResult<T>,
+) {
     // keepawake 在 Windows 上使用线程级 SetThreadExecutionState。
     // 创建、持有和释放必须始终发生在这个专用线程，不能交给 Tauri IPC 线程池。
     let mut registry = WakeLockRegistry::default();
@@ -115,7 +118,7 @@ fn run_worker(receiver: mpsc::Receiver<WorkerCommand>) {
     while let Ok(command) = receiver.recv() {
         match command {
             WorkerCommand::Acquire { reply } => {
-                let result = registry.acquire(create_system_wake_lock);
+                let result = registry.acquire(&mut create_assertion);
                 let _ = reply.send(result);
             }
             WorkerCommand::Release { token, reply } => {
@@ -134,10 +137,18 @@ pub struct WritingWakeLockManager {
 
 impl Default for WritingWakeLockManager {
     fn default() -> Self {
+        Self::with_assertion_factory(create_system_wake_lock)
+    }
+}
+
+impl WritingWakeLockManager {
+    fn with_assertion_factory<T>(
+        create_assertion: impl FnMut() -> WorkerResult<T> + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("qmai-writing-wake-lock".to_string())
-            .spawn(move || run_worker(receiver));
+            .spawn(move || run_worker(receiver, create_assertion));
 
         match worker {
             Ok(worker) => Self {
@@ -153,9 +164,6 @@ impl Default for WritingWakeLockManager {
             }
         }
     }
-}
-
-impl WritingWakeLockManager {
     async fn acquire(&self) -> WorkerResult<String> {
         let (reply, response) = oneshot::channel();
         self.sender
@@ -207,7 +215,7 @@ pub async fn release_writing_wake_lock(
 
 #[cfg(test)]
 mod tests {
-    use super::WakeLockRegistry;
+    use super::{acquire_writing_wake_lock, release_writing_wake_lock, WakeLockRegistry, WritingWakeLockManager};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -219,6 +227,43 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn writing_commands_retry_on_worker_failure_and_share_assertion_until_final_release() {
+        use tauri::Manager;
+
+        let creates = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (factory_creates, factory_drops) = (creates.clone(), drops.clone());
+        let manager = WritingWakeLockManager::with_assertion_factory(move || {
+            assert_eq!(std::thread::current().name(), Some("qmai-writing-wake-lock"));
+            if factory_creates.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err("测试防休眠服务暂不可用".into());
+            }
+            Ok(DropProbe(factory_drops.clone()))
+        });
+        let app = tauri::test::mock_builder()
+            .manage(manager)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = || app.state::<WritingWakeLockManager>();
+        assert_eq!(
+            acquire_writing_wake_lock(state()).await.unwrap_err(),
+            "测试防休眠服务暂不可用"
+        );
+        let (first, second) = tokio::join!(
+            acquire_writing_wake_lock(state()),
+            acquire_writing_wake_lock(state())
+        );
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_ne!(first, second);
+        assert_eq!(creates.load(Ordering::SeqCst), 2);
+        release_writing_wake_lock(first.clone(), state()).await.unwrap();
+        release_writing_wake_lock(first, state()).await.unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        release_writing_wake_lock(second, state()).await.unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[test]

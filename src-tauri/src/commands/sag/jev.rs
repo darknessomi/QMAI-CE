@@ -396,8 +396,94 @@ mod transport_tests {
         body::{Body, Bytes},
         http::{Response, StatusCode},
         routing::post,
-        Router,
+        Json, Router,
     };
+
+    #[tokio::test]
+    async fn decisions_transport_validates_complete_named_predicate_answers() {
+        let router = Router::new().route(
+            "/v1/decisions",
+            post(|Json(payload): Json<Value>| async move {
+                assert_eq!(payload["model"], "fixture");
+                let input: Value = serde_json::from_str(payload["input"].as_str().unwrap()).unwrap();
+                let question = &payload["questions"][0];
+                assert_eq!(question["name"], "equivalent");
+                assert_eq!(question["type"], "predicate");
+                assert!(question["instructions"].as_str().unwrap().contains("False:"));
+                let valid = json!({"name": "equivalent", "type": "predicate", "probability": 1.0});
+                let data = match input["left"].as_str().unwrap() {
+                    "缺列表" => json!({}),
+                    "缺名称" => json!({"answers": [{"type": "predicate", "probability": 0.7}]}),
+                    "陌生名称" => json!({"answers": [{"name": "other", "type": "predicate", "probability": 0.5}]}),
+                    "拒绝" => json!({"answers": [{"name": "equivalent", "type": "refusal"}]}),
+                    "错误类型" => json!({"answers": [{"name": "equivalent", "type": "scalar", "probability": 0.7}]}),
+                    "错误概率" => json!({"answers": [{"name": "equivalent", "type": "predicate", "probability": -0.01}]}),
+                    "重复" => json!({"answers": [valid, valid.clone()]}),
+                    "不完整" => json!({"answers": []}),
+                    _ => json!({"answers": [valid]}),
+                };
+                Json(data)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let host = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut judge = Judge::new(Config {
+            endpoint: "https://api.openai.com/v1".into(),
+            model: "fixture".into(),
+            api_key: None,
+            http_calls: None,
+        })
+        .unwrap();
+        assert!(judge.official);
+        assert_eq!(judge.url.path(), "/v1/decisions");
+        judge.url = Url::parse(&format!("http://{host}/v1/decisions")).unwrap();
+        judge.http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+
+        let token = CancellationToken::new();
+        assert_eq!(
+            judge
+                .pair("同一文本", "同一文本", "fact", &token)
+                .await
+                .unwrap(),
+            1.0
+        );
+        for (input, expected) in [
+            ("缺列表", "未返回评分列表"),
+            ("缺名称", "未返回评分名称"),
+            ("陌生名称", "未知评分"),
+            ("拒绝", "拒绝了评分"),
+            ("错误类型", "错误的评分类型"),
+            ("错误概率", "无效概率"),
+            ("重复", "重复评分"),
+            ("不完整", "评分不完整"),
+        ] {
+            let error = judge
+                .pair(input, "对照", "identity", &token)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{input}: {error}");
+        }
+        assert!(judge
+            .pair("", "对照", "fact", &token)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("不能为空"));
+        assert!(judge
+            .pair("甲", "乙", "unknown", &token)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("未知的 Jev 判定用途"));
+        server.abort();
+    }
 
     #[tokio::test]
     async fn authentication_error_and_body_timeout_are_distinct() {

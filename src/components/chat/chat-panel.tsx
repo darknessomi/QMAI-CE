@@ -1805,6 +1805,7 @@ export function ChatPanel() {
           // 情况下写同人正文。不可与其它「中控失败」一样静默降级。
           if (error instanceof SourceCanonOverflowError) {
             markError(error)
+            useChatStore.getState().failConversationRun(capturedConvId, error.message, runId)
             showRunErrorToast(error)
             finishAgentSession()
             return
@@ -1945,6 +1946,7 @@ export function ChatPanel() {
           // 而不是只留一条控制台警告。
           if (error instanceof SourceCanonOverflowError) {
             markError(error)
+            useChatStore.getState().failConversationRun(capturedConvId, error.message, runId)
             showRunErrorToast(error)
             finishAgentSession()
             return
@@ -2387,13 +2389,20 @@ export function ChatPanel() {
                         contextPack: contextPack ?? undefined,
                         llmConfig: agentConfig?.llmConfig,
                       })
-                      contextTrace = setContextInfo(contextTrace, {
-                        ...contextTrace.contextInfo!,
-                        postWriteCheck: result.check,
-                        postWriteCheckMeta: {
-                          source: result.source,
-                          fallbackReason: result.fallbackReason,
-                        },
+                      updateAgentAssistantMessage(assistantMessage.id, (message) => {
+                        const trace = message.contextTrace
+                        if (!trace?.contextInfo) return message
+                        return {
+                          ...message,
+                          contextTrace: setContextInfo(trace, {
+                            ...trace.contextInfo,
+                            postWriteCheck: result.check,
+                            postWriteCheckMeta: {
+                              source: result.source,
+                              fallbackReason: result.fallbackReason,
+                            },
+                          }),
+                        }
                       })
                     } catch (err) {
                       console.error("[Stage D] AI 自检失败:", err)

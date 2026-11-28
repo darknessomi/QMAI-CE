@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
-import { streamChat } from "./llm-client"
+import { streamChat, type StreamCallbacks } from "./llm-client"
 import { estimateChatMessagesTokens } from "./chat-request-budget"
 import type { ChatMessage } from "./llm-providers"
 import { thinkingMinMaxTokens } from "./llm-providers"
@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   isFetchNetworkError: vi.fn<(err: unknown) => boolean>(() => false),
   streamClaudeCodeCli: vi.fn(),
+  streamCodexCli: vi.fn(),
+  streamAntigravityCli: vi.fn(),
 }))
 
 vi.mock("./tauri-fetch", () => ({
@@ -27,6 +29,14 @@ vi.mock("./local-cli-config", () => ({
 
 vi.mock("./claude-cli-transport", () => ({
   streamClaudeCodeCli: (...args: unknown[]) => mocks.streamClaudeCodeCli(...args),
+}))
+
+vi.mock("./codex-cli-transport", () => ({
+  streamCodexCli: (...args: unknown[]) => mocks.streamCodexCli(...args),
+}))
+
+vi.mock("./antigravity-cli-transport", () => ({
+  streamAntigravityCli: (...args: unknown[]) => mocks.streamAntigravityCli(...args),
 }))
 
 const config: LlmConfig = {
@@ -44,6 +54,8 @@ describe("streamChat usage", () => {
     mocks.isFetchNetworkError.mockReset()
     mocks.isFetchNetworkError.mockReturnValue(false)
     mocks.streamClaudeCodeCli.mockReset()
+    mocks.streamCodexCli.mockReset()
+    mocks.streamAntigravityCli.mockReset()
   })
 
   it("整批完整输入超出调用方窗口时交回拆批，接口限长时不裁剪原文重发", async () => {
@@ -669,6 +681,83 @@ describe("streamChat usage", () => {
     expect(retryBody.max_tokens).toBe(8_192)
     expect(onError).not.toHaveBeenCalled()
     expect(onRequestTrace.mock.calls.map(([trace]) => trace.status)).toEqual(["error", "success"])
+  })
+
+  it.each([
+    ["max_output_tokens cannot exceed 8,192", { max_tokens: 8_192 }],
+    ["invalid temperature: only 1 is allowed", { temperature: undefined }],
+  ])("兼容重试失败时返回第二次错误且停止重试（%s）", async (message, expected) => {
+    mocks.fetch.mockResolvedValueOnce(new Response(message, { status: 400 }))
+      .mockResolvedValueOnce(new Response("接口暂不可用", { status: 503 }))
+    const callbacks = { onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onRequestTrace: vi.fn() }
+    const relay = { ...config, provider: "custom", customEndpoint: "https://relay.fixture.invalid/v1" } as const
+
+    await streamChat(relay, [{ role: "user", content: "续写第三章" }], callbacks, undefined, { max_tokens: 16_384, temperature: 0.1 })
+
+    expect(mocks.fetch).toHaveBeenCalledTimes(2)
+    const first = JSON.parse(String((mocks.fetch.mock.calls[0][1] as RequestInit).body))
+    const retry = JSON.parse(String((mocks.fetch.mock.calls[1][1] as RequestInit).body))
+    expect(first).toMatchObject({ max_tokens: 16_384, temperature: 0.1 })
+    if ("max_tokens" in expected) expect(retry.max_tokens).toBe(expected.max_tokens)
+    else expect(retry).not.toHaveProperty("temperature")
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining("接口暂不可用") }))
+    expect(callbacks.onDone).not.toHaveBeenCalled()
+    expect(callbacks.onRequestTrace.mock.calls.map(([trace]) => trace.status)).toEqual(["error", "error"])
+  })
+
+  it("服务返回无正文的成功状态时，上层收到一次明确的流错误", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const callbacks = { onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onRequestTrace: vi.fn() }
+    await streamChat(config, [{ role: "user", content: "续写第三章" }], callbacks)
+    expect(callbacks.onRequestTrace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: "error" }))
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "Response body is null" }))
+    expect(callbacks.onDone).not.toHaveBeenCalled()
+  })
+
+  it("Azure 部署找不到时提示检查部署名，保留原始状态码", async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response("DeploymentNotFound", { status: 404 }))
+    const callbacks = { onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn() }
+    const azure = { ...config, provider: "azure", customEndpoint: "https://fixture.openai.azure.com", model: "fixture-deployment" } as const
+    await streamChat(azure, [{ role: "user", content: "续写第三章" }], callbacks)
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: expect.stringMatching(/HTTP 404.*DeploymentNotFound.*Azure deployment name/),
+    }))
+    expect(callbacks.onDone).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["codex-cli", mocks.streamCodexCli],
+    ["antigravity-cli", mocks.streamAntigravityCli],
+  ] as const)("%s 本地模型请求透传通知并记录中断状态", async (provider, transport) => {
+    const controller = new AbortController()
+    const usage = { inputTokens: 12, outputTokens: 4, totalTokens: 16 }
+    const tool = { index: 0, id: "fixture-tool", name: "read_chapter", arguments: "{}" }
+    transport.mockImplementationOnce(async (_config, _messages, cb: StreamCallbacks, signal: AbortSignal, overrides) => {
+      expect(signal).toBe(controller.signal)
+      expect(overrides).not.toHaveProperty("max_tokens")
+      cb.onReasoningToken?.("正在核对资料")
+      cb.onToolCallDelta?.(tool)
+      cb.onUsage?.(usage)
+      cb.onToken("未完稿")
+      controller.abort()
+      cb.onDone()
+    })
+    const callbacks = {
+      onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onRequestTrace: vi.fn(),
+      onReasoningToken: vi.fn(), onToolCallDelta: vi.fn(), onUsage: vi.fn(),
+    }
+
+    await streamChat({ ...config, provider }, [{ role: "user", content: "续写第三章" }], callbacks, controller.signal, { max_tokens: 1000 })
+
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(callbacks.onToken).toHaveBeenCalledExactlyOnceWith("未完稿")
+    expect(callbacks.onReasoningToken).toHaveBeenCalledExactlyOnceWith("正在核对资料")
+    expect(callbacks.onToolCallDelta).toHaveBeenCalledExactlyOnceWith(tool)
+    expect(callbacks.onUsage).toHaveBeenCalledExactlyOnceWith(usage)
+    expect(callbacks.onDone).toHaveBeenCalledOnce()
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onRequestTrace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: "cancelled", provider, inputTokens: 12, outputTokens: 4 }))
   })
 
   it("脏 SSE 行不会中断整轮流式响应", async () => {

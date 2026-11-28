@@ -125,7 +125,7 @@ interface ChatState {
   }) => void
 
   // Message management
-  addMessage: (role: DisplayMessage["role"], content: string) => void
+  addMessage: (role: DisplayMessage["role"], content: string, targetConversationId?: string) => void
   setMessages: (messages: DisplayMessage[]) => void
   setConversations: (conversations: Conversation[]) => void
   startConversationRun: (id: string, runId?: string) => boolean
@@ -303,23 +303,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ),
     })),
 
-  addMessage: (role, content) =>
+  addMessage: (role, content, targetConversationId) =>
     set((state) => {
-      const { activeConversationId, conversations } = state
-      if (!activeConversationId) return state
+      const { conversations } = state
+      const conversationId = targetConversationId ?? state.activeConversationId
+      if (!conversationId || !conversations.some((conversation) => conversation.id === conversationId)) return state
 
       const newMessage: DisplayMessage = {
         id: nextId(),
         role,
         content,
         timestamp: Date.now(),
-        conversationId: activeConversationId,
+        conversationId,
       }
 
       // 用本地规则从首条用户消息派生短标题（详见 lib/conversation-title.ts）。
       // 派生不出内容时保留原标题，不要写入空字符串。
       const convMessages = state.messages.filter(
-        (m) => m.conversationId === activeConversationId && m.role === "user"
+        (m) => m.conversationId === conversationId && m.role === "user"
       )
       const derivedTitle = role === "user" && convMessages.length === 0
         ? deriveConversationTitle(content)
@@ -327,12 +328,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const updatedConversations =
         derivedTitle
           ? conversations.map((c) =>
-              c.id === activeConversationId
-                ? { ...c, title: derivedTitle, updatedAt: Date.now() }
+              c.id === conversationId
+                ? { ...c, title: c.titleLocked ? c.title : derivedTitle, updatedAt: Date.now() }
                 : c
             )
           : conversations.map((c) =>
-              c.id === activeConversationId
+              c.id === conversationId
                 ? { ...c, updatedAt: Date.now() }
                 : c
             )

@@ -1031,6 +1031,207 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn resource_and_executable_directories_keep_the_first_application_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        assert_eq!(get_resource_dir().unwrap_err(), "Resource directory not set");
+        set_resource_dir_hint(fixture.path().join("bundled resources"));
+        set_resource_dir_hint(fixture.path().join("duplicate initialization"));
+        assert_eq!(
+            Path::new(&get_resource_dir().unwrap()),
+            fixture.path().join("bundled resources")
+        );
+        let executable = std::env::current_exe().unwrap();
+        assert_eq!(Path::new(&get_executable_dir().unwrap()), executable.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn file_commands_keep_existing_data_when_a_path_component_is_a_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = |name: &str| fixture.path().join(name).to_string_lossy().into_owned();
+        let source = path("source");
+        let blocked = path("blocked");
+        let nested = path("blocked/chapter.md");
+        fs::write(&source, "原稿").unwrap();
+        fs::write(&blocked, "原有数据").unwrap();
+        fs::create_dir(fixture.path().join("directory")).unwrap();
+        fs::write(fixture.path().join("directory/稿件.md"), "目录原稿").unwrap();
+
+        assert!(write_file(nested.clone(), "应失败".into()).await.unwrap_err().contains("parent"));
+        assert!(write_file_if_absent(nested.clone(), "应失败".into()).await.unwrap_err().contains("parent"));
+        assert!(write_file_atomic(nested.clone(), "应失败".into()).await.unwrap_err().contains("parent"));
+        assert!(copy_file(source.clone(), nested.clone()).await.unwrap_err().contains("parent"));
+        assert!(copy_file(path("missing"), path("copy")).await.unwrap_err().contains("Failed to copy"));
+        assert!(copy_directory(path("directory"), blocked.clone()).await.unwrap_err().contains("Failed to create dir"));
+        assert!(create_directory(nested.clone()).await.is_err());
+        assert!(list_directory(blocked.clone(), None, None).await.is_err());
+        assert!(remove_empty_directory(blocked.clone()).await.is_err());
+        assert!(delete_file(path("missing")).await.is_err());
+        assert!(move_path_if_absent(source.clone(), fixture.path().to_string_lossy().into_owned()).await.is_err());
+        assert_eq!(read_file(source).await.unwrap(), "原稿");
+        assert_eq!(read_file(blocked).await.unwrap(), "原有数据");
+        assert_eq!(read_file(path("directory/稿件.md")).await.unwrap(), "目录原稿");
+        assert!(!file_exists(nested).await.unwrap());
+        assert!(!file_exists(path("copy")).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn file_commands_report_binary_previews_and_read_failures() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = |name: &str| fixture.path().join(name).to_string_lossy().into_owned();
+        fs::write(path("cover.png"), vec![0; 1024]).unwrap();
+        fs::write(path("arrival.mp3"), vec![0; 1024 * 1024]).unwrap();
+        fs::write(path("journal.doc"), [0, 12]).unwrap();
+        fs::write(path("journal.epub"), [0, 12]).unwrap();
+        fs::write(path("unsupported.dat"), [0xff, 0xff]).unwrap();
+        fs::write(path("text.custom"), "船期变更").unwrap();
+        assert_eq!(
+            read_file(path("cover.png")).await.unwrap(),
+            "[Image: cover.png (1.0 KB)]"
+        );
+        assert_eq!(
+            read_file(path("arrival.mp3")).await.unwrap(),
+            "[Media: arrival.mp3 (1.0 MB)]"
+        );
+        assert_eq!(
+            read_file(path("journal.doc")).await.unwrap_err(),
+            UNSUPPORTED_OFFICE_FILE
+        );
+        assert!(read_file(path("journal.epub"))
+            .await
+            .unwrap()
+            .contains("text extraction not supported"));
+        assert_eq!(read_file(path("text.custom")).await.unwrap(), "船期变更");
+        assert!(read_file(path("unsupported.dat"))
+            .await
+            .unwrap_err()
+            .contains("non-UTF-8"));
+        assert!(read_file(path("missing.custom"))
+            .await
+            .unwrap_err()
+            .contains("does not exist"));
+    }
+
+    #[tokio::test]
+    async fn atomic_write_and_metadata_use_the_same_project_storage_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let qm = fixture.path().join("QM");
+        fs::create_dir(&qm).unwrap();
+        let virtual_path = fixture.path().join("wiki/chapters/hello.md");
+        let path = virtual_path.to_string_lossy().into_owned();
+        write_file_atomic(path.clone(), "hello".into())
+            .await
+            .unwrap();
+        assert_eq!(fs::read(qm.join("chapters/hello.md")).unwrap(), b"hello");
+        assert_eq!(read_file(path.clone()).await.unwrap(), "hello");
+        assert_eq!(get_file_size(path.clone()).await.unwrap(), 5);
+        assert_eq!(
+            get_file_md5(path.clone()).await.unwrap(),
+            "5d41402abc4b2a76b9719d911017c592"
+        );
+        assert!(get_file_modified_time(path.clone()).await.unwrap() > 0);
+        assert!(file_exists(path.clone()).await.unwrap());
+
+        let existing_folder = qm.join("chapters/preexisting.md");
+        fs::create_dir(&existing_folder).unwrap();
+        fs::write(existing_folder.join("retained"), b"stable").unwrap();
+        let conflict = fixture
+            .path()
+            .join("wiki/chapters/preexisting.md")
+            .to_string_lossy()
+            .into_owned();
+        assert!(write_file_atomic(conflict, "should fail".into())
+            .await
+            .unwrap_err()
+            .contains("Failed to move temp file"));
+        assert_eq!(
+            fs::read(existing_folder.join("retained")).unwrap(),
+            b"stable"
+        );
+        assert!(fs::read_dir(qm.join("chapters")).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
+        let missing = fixture
+            .path()
+            .join("wiki/chapters/missing.md")
+            .to_string_lossy()
+            .into_owned();
+        assert!(get_file_size(missing.clone()).await.is_err());
+        assert!(get_file_md5(missing.clone()).await.is_err());
+        assert!(get_file_modified_time(missing).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn related_pages_use_source_fields_and_skip_control_pages_for_both_layouts() {
+        for directory in ["wiki", "QM"] {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = fixture.path().join(directory);
+            let project = fixture.path().to_string_lossy().into_owned();
+            assert!(
+                find_related_wiki_pages(project.clone(), "port.2026.md".into())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            fs::create_dir_all(root.join("references")).unwrap();
+            fs::create_dir(root.join("sources")).unwrap();
+            for (path, content) in [
+                (
+                    "references/quoted.md",
+                    "---\nsources: ['PORT.2026.MD']\n---\n# Quoted",
+                ),
+                (
+                    "references/multiline.md",
+                    "---\nsources:\n  - other.md\n  - port.2026.md\n---\n# Multiline",
+                ),
+                (
+                    "references/title.md",
+                    "---\ntitle: port.2026.md\nsources:\n  - other.md\n---\n# Unrelated",
+                ),
+                (
+                    "references/description.md",
+                    "---\nsources:\n  - other.md\ndescription: port.2026.md\n---\n# Unrelated",
+                ),
+                ("sources/port.2026-notes.md", "# Source notes"),
+                ("index.md", "---\nsources: ['port.2026.md']\n---"),
+                ("log.md", "---\nsources: ['port.2026.md']\n---"),
+                ("overview.md", "---\nsources: ['port.2026.md']\n---"),
+                (
+                    "references/notes.txt",
+                    "---\nsources: ['port.2026.md']\n---",
+                ),
+            ] {
+                fs::write(root.join(path), content).unwrap();
+            }
+            let mut actual = find_related_wiki_pages(project, "raw/sources/port.2026.md".into())
+                .await
+                .unwrap();
+            let mut expected = [
+                "references/quoted.md",
+                "references/multiline.md",
+                "sources/port.2026-notes.md",
+            ]
+            .map(|name| {
+                fixture
+                    .path()
+                    .join("wiki")
+                    .join(name)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            });
+            for path in &mut actual {
+                *path = path.replace('\\', "/");
+            }
+            expected.sort();
+            actual.sort();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn markdown_batch_keeps_order_missing_files_and_legacy_encoding() {
         tauri::async_runtime::block_on(async {
             let root = tempfile::tempdir().unwrap();
@@ -1045,6 +1246,52 @@ mod tests {
                 vec![Some("中".into()), None, Some(String::new())]);
             assert!(read_markdown_batch(vec!["页.md".into(); 129]).await.is_err());
         });
+    }
+
+    #[tokio::test]
+    async fn metadata_alias_prefers_migrated_files_and_preserves_legacy_only_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let legacy = root.join(".llm-wiki");
+        let current = root.join(".qmai");
+        fs::create_dir(&legacy).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::write(legacy.join("settings.json"), "旧配置").unwrap();
+        fs::write(current.join("settings.json"), "迁移后配置").unwrap();
+        fs::write(legacy.join("notes.md"), b"\xEF\xBB\xBF# Legacy notes\n").unwrap();
+        let path = |name: &str| legacy.join(name).to_string_lossy().into_owned();
+
+        assert_eq!(read_file(path("settings.json")).await.unwrap(), "迁移后配置");
+        assert_eq!(read_file(path("notes.md")).await.unwrap(), "# Legacy notes\n");
+        assert!(write_file_if_absent(path("new.json"), "新建配置".into()).await.unwrap());
+        assert_eq!(fs::read_to_string(current.join("new.json")).unwrap(), "新建配置");
+        assert!(!legacy.join("new.json").exists());
+        assert_eq!(fs::read_to_string(legacy.join("settings.json")).unwrap(), "旧配置");
+        assert_eq!(read_markdown_batch(vec![path("notes.md")]).await.unwrap(), vec![Some("# Legacy notes\n".into())]);
+    }
+
+    #[tokio::test]
+    async fn directory_copy_conflict_reports_the_source_and_preserves_destination_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("input");
+        let output = temp.path().join("QM");
+        fs::create_dir(&input).unwrap();
+        fs::create_dir_all(output.join("记录.md")).unwrap();
+        fs::write(input.join("记录.md"), "原作者记录").unwrap();
+        fs::write(output.join("记录.md/保留"), "目标仍有文件").unwrap();
+        fs::write(output.join("note.txt"), "其他备注").unwrap();
+        let virtual_output = temp.path().join("wiki").to_string_lossy().into_owned();
+        let result = copy_directory(input.to_string_lossy().into_owned(), virtual_output).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("Failed to copy") && error.contains("记录.md"));
+        assert_eq!(fs::read_to_string(input.join("记录.md")).unwrap(), "原作者记录");
+        assert_eq!(fs::read_to_string(output.join("记录.md/保留")).unwrap(), "目标仍有文件");
+        let entries = list_directory(temp.path().to_string_lossy().into_owned(), None, None).await.unwrap();
+        assert_eq!(entries[0].name, "QM");
+        assert!(entries[0].path.ends_with("/wiki"));
+        let nodes = entries[0].children.as_ref().unwrap();
+        assert_eq!(nodes.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["记录.md", "note.txt"]);
+        assert_eq!(fs::read_to_string(output.join("note.txt")).unwrap(), "其他备注");
     }
 
     #[test]
@@ -1246,21 +1493,20 @@ mod tests {
         assert!(error.contains("64 MiB"));
     }
 
-    #[test]
-    fn write_export_file_decodes_base64_before_writing() {
-        let path = std::env::temp_dir().join(format!(
-            "qmai-export-center-base64-{}.bin",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    #[tokio::test]
+    async fn write_export_file_decodes_base64_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("export.bin");
+        let destination = path.to_string_lossy().into_owned();
         let expected = vec![0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80];
 
-        do_write_export_file_base64(&path.to_string_lossy(), "UEsDBP8AgA==").unwrap();
+        write_export_file(destination.clone(), "UEsDBP8AgA==".into()).await.unwrap();
 
         assert_eq!(fs::read(&path).unwrap(), expected);
-        let _ = fs::remove_file(path);
+        assert!(write_export_file(destination, "%invalid input%".into())
+            .await.unwrap_err().contains("解码失败"));
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -1304,13 +1550,7 @@ mod tests {
     // would be surfaced here and then wrongly deleted downstream.
 
     fn make_wiki(files: &[(&str, &str)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "wiki-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = std::env::temp_dir().join(format!("wiki-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         for (rel, body) in files {
             let p = dir.join(rel);
@@ -1521,32 +1761,88 @@ mod tests {
         dir
     }
 
-    /// Pull the inner sync `copy_recursive` body out from
-    /// `copy_directory` so the test doesn't need to spin up a
-    /// tokio runtime just to exercise file-system recursion.
-    /// Mirrors the same logic the async command uses.
-    fn copy_dir_for_test(src: &Path, dest: &Path) -> Vec<String> {
-        std::fs::create_dir_all(dest).unwrap();
-        let mut out = Vec::new();
-        fn rec(src: &Path, dest: &Path, files: &mut Vec<String>) {
-            std::fs::create_dir_all(dest).unwrap();
-            for entry in std::fs::read_dir(src).unwrap().flatten() {
-                let path = entry.path();
-                let name = entry.file_name();
-                let dest_path = dest.join(&name);
-                if name.to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                if path.is_dir() {
-                    rec(&path, &dest_path, files);
-                } else {
-                    std::fs::copy(&path, &dest_path).unwrap();
-                    files.push(dest_path.to_string_lossy().replace('\\', "/"));
-                }
-            }
-        }
-        rec(src, dest, &mut out);
-        out
+    fn copy_fixture_directory(src: &Path, dest: &Path) -> Vec<String> {
+        do_copy_directory(src.to_str().unwrap(), dest.to_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn file_commands_round_trip_content_and_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("records/subdir");
+        let original = nested.join("draft.txt").to_str().unwrap().to_owned();
+        let backup = root.path().join("backup.txt").to_str().unwrap().to_owned();
+
+        create_directory(nested.to_str().unwrap().to_owned()).await.unwrap();
+        assert!(!file_exists(original.clone()).await.unwrap());
+        assert!(write_file_if_absent(original.clone(), "hello".into()).await.unwrap());
+        assert!(!write_file_if_absent(original.clone(), "overwrite".into()).await.unwrap());
+        copy_file(original.clone(), backup.clone()).await.unwrap();
+        assert_eq!(read_file(backup.clone()).await.unwrap(), "hello");
+        assert_eq!(get_file_size(backup.clone()).await.unwrap(), 5);
+        assert_eq!(
+            get_file_md5(backup.clone()).await.unwrap(),
+            "5d41402abc4b2a76b9719d911017c592"
+        );
+        assert!(get_file_modified_time(backup.clone()).await.unwrap() > 0);
+
+        write_file_atomic(original.clone(), "已保存".into()).await.unwrap();
+        assert_eq!(read_file(original.clone()).await.unwrap(), "已保存");
+        assert_eq!(read_file(backup.clone()).await.unwrap(), "hello");
+        delete_file(backup.clone()).await.unwrap();
+        assert!(!file_exists(backup).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn directory_commands_report_hidden_entries_and_respect_depth() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("materials");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(source.join("nested/leaf.txt"), "资料").unwrap();
+        fs::write(source.join(".hidden"), "标记").unwrap();
+        let path = source.to_str().unwrap().to_owned();
+
+        let shallow = list_directory(path.clone(), None, Some(1)).await.unwrap();
+        assert_eq!(shallow.len(), 1);
+        assert_eq!(shallow[0].name, "nested");
+        assert!(shallow[0].children.is_none());
+        let full = list_directory(path.clone(), Some(true), None).await.unwrap();
+        assert_eq!(full[0].children.as_ref().unwrap()[0].name, "leaf.txt");
+        assert_eq!(full[1].name, ".hidden");
+
+        let destination = root.path().join("copy");
+        let copied = copy_directory(path, destination.to_str().unwrap().to_owned()).await.unwrap();
+        assert_eq!(copied.len(), 1);
+        assert!(copied[0].ends_with("/copy/nested/leaf.txt"));
+        assert_eq!(fs::read_to_string(destination.join("nested/leaf.txt")).unwrap(), "资料");
+        assert!(!destination.join(".hidden").exists());
+        assert!(do_copy_directory(copied[0].as_str(), source.to_str().unwrap())
+            .unwrap_err()
+            .contains("is not a directory"));
+    }
+
+    #[tokio::test]
+    async fn moving_a_file_and_removing_empty_directories_preserves_other_content() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("drafts");
+        fs::create_dir(&folder).unwrap();
+        let folder_path = folder.to_str().unwrap().to_owned();
+        let original = folder.join("original.md").to_str().unwrap().to_owned();
+        let destination = root.path().join("new.md").to_str().unwrap().to_owned();
+        write_file(original.clone(), "内容".into()).await.unwrap();
+
+        assert!(!remove_empty_directory(folder_path.clone()).await.unwrap());
+        write_file(destination.clone(), "已有文件".into()).await.unwrap();
+        assert!(move_path_if_absent(original.clone(), destination.clone()).await.is_err());
+        assert_eq!(read_file(original.clone()).await.unwrap(), "内容");
+        assert_eq!(read_file(destination.clone()).await.unwrap(), "已有文件");
+        delete_file(destination.clone()).await.unwrap();
+
+        move_path_if_absent(original.clone(), destination.clone()).await.unwrap();
+        assert!(!file_exists(original).await.unwrap());
+        assert_eq!(read_file(destination).await.unwrap(), "内容");
+        assert!(remove_empty_directory(folder_path.clone()).await.unwrap());
+        assert!(remove_empty_directory(folder_path.clone()).await.unwrap());
+        assert!(!file_exists(folder_path).await.unwrap());
     }
 
     #[test]
@@ -1560,7 +1856,7 @@ mod tests {
         std::fs::write(src.join("top.md"), b"# top").unwrap();
 
         let dest = make_temp_dir("dest-deep");
-        let copied = copy_dir_for_test(&src, &dest);
+        let copied = copy_fixture_directory(&src, &dest);
 
         assert_eq!(copied.len(), 2, "expected two files, got: {:?}", copied);
         // Deep file made it across with full nesting preserved.
@@ -1599,7 +1895,7 @@ mod tests {
         std::fs::write(src.join("subdir/.cache/blob"), b"cache").unwrap();
 
         let dest = make_temp_dir("dest-dots");
-        let copied = copy_dir_for_test(&src, &dest);
+        let copied = copy_fixture_directory(&src, &dest);
 
         assert_eq!(
             copied.len(),
@@ -1627,7 +1923,7 @@ mod tests {
         std::fs::write(src.join("year/2024/notes.md"), b"# notes").unwrap();
 
         let dest = make_temp_dir("dest-flat");
-        let copied = copy_dir_for_test(&src, &dest);
+        let copied = copy_fixture_directory(&src, &dest);
 
         // Both files in the flat list, ordered by file-system traversal
         // (we don't care about exact order, but every entry must be

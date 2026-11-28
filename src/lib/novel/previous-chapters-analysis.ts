@@ -1,6 +1,7 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import { readVisibleChapter } from "./ai-exclude-chapters"
 import { getJevConfigState } from "@/lib/jev-config"
+import { parseFrontmatter } from "@/lib/frontmatter"
 import { prepareSagChapterScope } from "@/lib/sag-search"
 import { computeContextBudget, planChapterRequestBudget } from "@/lib/context-budget"
 import {
@@ -42,8 +43,7 @@ export async function readPreviousChapterBodies(
     try {
       const content = await readVisibleChapter(projectPath, i, currentChapterNumber, scope)
       if (content) {
-        const bodyStart = content.indexOf("---", 4)
-        const body = bodyStart >= 0 ? content.slice(bodyStart + 3).trim() : content
+        const body = parseFrontmatter(content).body.trim()
         if (body) previousChapters.push({ number: i, content: body })
       }
     } catch {

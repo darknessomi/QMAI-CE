@@ -700,17 +700,18 @@ export function PreviewPanel() {
     const target = selectedFile
     setCompanionHtml(null)
     if (!target || !target.toLowerCase().endsWith(".md") || !isOutlinePath(target)) return
+    let cancelled = false
     const htmlPath = target.replace(/\.md$/i, ".html")
     void (async () => {
       try {
-        if (!(await fileExists(htmlPath))) return
-        if (selectedFile !== target) return
+        if (!(await fileExists(htmlPath)) || cancelled) return
         const html = await readFile(htmlPath)
-        if (selectedFile === target && html.trim()) setCompanionHtml(html)
+        if (!cancelled && html.trim()) setCompanionHtml(html)
       } catch {
         // 伴生 html 读取失败时按普通 MD 查看器处理，不影响主文件
       }
     })()
+    return () => { cancelled = true }
   }, [selectedFile, diskSyncEpoch])
 
   /**
@@ -743,14 +744,18 @@ export function PreviewPanel() {
     if (!path) return false
     try {
       await writeFileAtomic(path, html)
-      setCompanionHtml(html)
-      setSaveStatus("已保存 HTML 修改。MD 未改动；重新生成大纲时会按新内容覆盖这两份文件。")
+      if (useWikiStore.getState().selectedFile === selectedFile) {
+        setCompanionHtml(html)
+        setSaveStatus("已保存 HTML 修改。MD 未改动；重新生成大纲时会按新内容覆盖这两份文件。")
+      }
       return true
     } catch (error) {
-      setSaveStatus(`HTML 保存失败：${error instanceof Error ? error.message : String(error)}`)
+      if (useWikiStore.getState().selectedFile === selectedFile) {
+        setSaveStatus(`HTML 保存失败：${error instanceof Error ? error.message : String(error)}`)
+      }
       return false
     }
-  }, [companionHtmlPath])
+  }, [companionHtmlPath, selectedFile])
 
   const syncDiskBeforeAction = useCallback(async () => {
     const path = selectedFileRef.current

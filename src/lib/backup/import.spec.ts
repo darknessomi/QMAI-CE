@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const {
   invokeMock,
+  openMock,
   listenMock,
   unlistenMock,
   loadRegistryMock,
@@ -10,6 +11,7 @@ const {
   loadJevConfigMock,
 } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
+  openMock: vi.fn(),
   listenMock: vi.fn(),
   unlistenMock: vi.fn(),
   loadRegistryMock: vi.fn(),
@@ -18,7 +20,7 @@ const {
 }))
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }))
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openMock }))
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }))
 vi.mock("@/lib/project-identity", () => ({
   loadRegistry: loadRegistryMock,
@@ -53,11 +55,73 @@ function importResult(replaceLocalStorage: boolean) {
 describe("V2 备份导入适配", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    openMock.mockReset()
     localStorage.clear()
     listenMock.mockResolvedValue(unlistenMock)
     // loadRegistry 必须返回对象：导入成功路径会对它取下标
     loadRegistryMock.mockResolvedValue({})
     upsertProjectInfoMock.mockResolvedValue(undefined)
+  })
+
+  it("全量恢复将不可达项目重映射到所选的跨平台目录，并转发导入进度", async () => {
+    const zip = "/fixture/archive.zip"
+    const onProgress = vi.fn()
+    openMock.mockResolvedValueOnce(zip).mockResolvedValueOnce("/fixture/restored/")
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "read_backup_manifest") return Promise.resolve({ ...preview, projects: [
+        { id: "outside", path: "D:\\Books\\夜航", name: "夜航", pathAccessible: false, sections: ["content"] },
+        { id: "inside", path: "/fixture/existing", name: "渡口", pathAccessible: true, sections: ["content"] },
+      ] })
+      if (command === "import_backup") return Promise.resolve(importResult(false))
+      throw new Error(`未知测试命令 ${command}`)
+    })
+    listenMock.mockImplementationOnce(async (_name, notify) => {
+      notify({ payload: { operation: "import", stage: "preparing", current: 0, total: 1, message: "准备恢复" } })
+      return unlistenMock
+    })
+    await expect(importBackup("full", undefined, onProgress)).resolves.toMatchObject({ success: true })
+    expect(openMock).toHaveBeenNthCalledWith(1, { filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }], multiple: false })
+    expect(openMock).toHaveBeenNthCalledWith(2, expect.objectContaining({ directory: true, title: expect.stringContaining("夜航") }))
+    expect(invokeMock).toHaveBeenLastCalledWith("import_backup", { params: {
+      zipPath: zip, strategy: "full", projects: undefined, projectPathOverrides: { outside: "/fixture/restored/夜航" },
+    } })
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith({ operation: "import", stage: "preparing", current: 0, total: 1, message: "准备恢复" })
+    expect(unlistenMock).toHaveBeenCalledOnce()
+  })
+
+  it("选择性恢复只为已选项目询问新路径，并向原生命令提交新目标", async () => {
+    const zip = "/fixture/selected.zip"
+    const requested = [{ id: "selected", targetPath: "X:/Books/渡口" }]
+    const project = (id: string, name: string, path: string) => ({ id, name, path, pathAccessible: false, sections: ["content"] })
+    openMock.mockResolvedValueOnce("/fixture/library")
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "read_backup_manifest") return Promise.resolve({ ...preview, projects: [
+        project("selected", "渡口", "X:/Books/渡口"), project("skipped", "未选项目", "X:/Books/未选项目"),
+      ] })
+      if (command === "import_backup") return Promise.resolve(importResult(false))
+      throw new Error(`未知测试命令 ${command}`)
+    })
+    await importBackup("selective", requested, undefined, zip)
+    expect(openMock.mock.calls[0]?.[0]?.title).toContain("1 个项目路径不可用")
+    expect(openMock.mock.calls[0]?.[0]?.title).not.toContain("未选项目")
+    expect(invokeMock).toHaveBeenLastCalledWith("import_backup", { params: {
+      zipPath: zip, strategy: "selective",
+      projects: [{ id: "selected", targetPath: "/fixture/library/渡口" }],
+      projectPathOverrides: { selected: "/fixture/library/渡口" },
+    } })
+    expect(requested).toEqual([{ id: "selected", targetPath: "X:/Books/渡口" }])
+  })
+
+  it("取消选择备份或新项目目录时都不会执行恢复", async () => {
+    openMock.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    await expect(importBackup("full")).resolves.toMatchObject({ success: false, error: "用户取消了导入" })
+    expect(invokeMock).not.toHaveBeenCalled()
+    invokeMock.mockResolvedValueOnce({ ...preview, projects: [
+      { id: "old", name: "旧项目", path: "X:/Old", pathAccessible: false },
+    ] })
+    await expect(importBackup("full", undefined, undefined, "/fixture/archive.zip"))
+      .resolves.toMatchObject({ success: false, error: "用户取消了导入" })
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("read_backup_manifest", { zipPath: "/fixture/archive.zip" })
   })
 
   it("部分界面偏好采用合并恢复并保留当前键", async () => {

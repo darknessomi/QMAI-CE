@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { listen } from "@tauri-apps/api/event"
+import { createDeferred } from "@/test-helpers/deferred"
 import type { MigrationView } from "./novel-migration"
-import { chooseMigrationAction, ensureProjectMigrated, getMigrationView, MigrationReturned, restoreDesktopMigration, setMigrationShelfReturn } from "./novel-migration"
+import { chooseMigrationAction, ensureProjectMigrated, getMigrationView, MigrationReturned, restoreDesktopMigration, setMigrationShelfReturn, subscribeMigration } from "./novel-migration"
 
 const native = vi.hoisted(() => ({
   invoke: vi.fn(), flush: vi.fn(), listener: undefined as undefined | ((event: {payload: MigrationView | null}) => void),
@@ -102,5 +104,54 @@ describe("项目打开前的迁移守卫", () => {
     chooseMigrationAction("rollback")
     await expect(opening).rejects.toBeInstanceOf(MigrationReturned)
     expect(getMigrationView()).toBeNull()
+  })
+
+  it("事件订阅失败时轮询原生进度，结束后停止轮询", async () => {
+    vi.useFakeTimers()
+    const finished = createDeferred()
+    const states: Array<MigrationView | null> = []
+    const unsubscribe = subscribeMigration(() => states.push(getMigrationView()))
+    vi.mocked(listen).mockRejectedValueOnce(new Error("事件通道暂不可用"))
+    worker = async () => {
+      await finished.promise
+      view = null
+    }
+    try {
+      const opening = ensureProjectMigrated(oldBook)
+      await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith("run_novel_migration", { rollback: false }))
+      view = { ...preparing, phase: "running", stage: "开始迁移章纲", total: 5, completed: 2 }
+      await vi.advanceTimersByTimeAsync(500)
+      expect(states.at(-1)).toMatchObject({ phase: "running", stage: "开始迁移章纲", completed: 2 })
+      finished.resolve()
+      await opening
+      expect(states.at(-1)).toBeNull()
+      const calls = native.invoke.mock.calls.length
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(native.invoke).toHaveBeenCalledTimes(calls)
+    } finally {
+      finished.resolve()
+      unsubscribe()
+      vi.useRealTimers()
+    }
+  })
+
+  it("重新挂载发现原生迁移正在运行时等待同一任务结束", async () => {
+    vi.useFakeTimers()
+    view = { ...preparing, phase: "running", stage: "已经开始迁移", ioFrozen: true }
+    try {
+      const resumed = restoreDesktopMigration()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(getMigrationView()?.stage).toBe("已经开始迁移")
+      expect(native.flush).not.toHaveBeenCalled()
+      expect(native.invoke.mock.calls.some(([name]) => name === "run_novel_migration")).toBe(false)
+      view = null
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(resumed).resolves.toBe(oldBook)
+      expect(native.listener).toBeUndefined()
+      expect(getMigrationView()).toBeNull()
+      expect(native.invoke.mock.calls.some(([name]) => name === "run_novel_migration")).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

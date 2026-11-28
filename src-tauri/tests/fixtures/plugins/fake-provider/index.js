@@ -196,6 +196,7 @@ async function handleChatCompletions(req, res) {
 //
 // 和 /v1/* 一样要求 Bearer：即使是 fixture，也不留一个不鉴权的写入口。
 const CONTROL_HEALTH_PATH = "/__fixture/health-fail";
+let modelsFail = false;
 
 async function handleControlHealth(req, res) {
   if (req.method !== "POST") {
@@ -213,6 +214,7 @@ async function handleControlHealth(req, res) {
     }
   }
   healthFail = body.fail === true;
+  modelsFail = body.models === true;
   process.stderr.write(`[fake-provider] 测试开关：healthFail=${healthFail ? "1" : "0"}\n`);
   sendJson(res, 200, { ok: true, healthFail });
 }
@@ -230,10 +232,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 除 /health 外只提供 /v1/* 与那个测试控制端点；其余一律 404
-  // （别把 /login 之类做成半成品让人误会）。
   const isControl = url.pathname === CONTROL_HEALTH_PATH;
-  if (!isControl && !url.pathname.startsWith("/v1/")) {
+  const isCredential = url.pathname === "/login/credential";
+  if (!isControl && !isCredential && !url.pathname.startsWith("/v1/")) {
     sendJson(res, 404, { error: "not found" });
     return;
   }
@@ -250,7 +251,29 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (req.method === "GET" && url.pathname === "/v1/models") {
+    if (modelsFail) {
+      sendJson(res, 503, { error: "model catalog disabled by fixture" });
+      return;
+    }
     sendJson(res, 200, { object: "list", data: MODELS });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/v1/_qmai/balance") {
+    sendJson(res, 200, { balance: 23, currency: "credits" });
+    return;
+  }
+  if (req.method === "POST" && isCredential) {
+    readBody(req).then((raw) => {
+      const body = JSON.parse(raw);
+      if (body?.kind !== "import-file" || body.filename !== "fixture.json" ||
+          body.value !== "fixture-only") {
+        sendJson(res, 400, { error: "unexpected fixture credential" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, message: "测试配置已接收" });
+    }).catch(() => {
+      sendJson(res, 400, { error: "invalid fixture credential request" });
+    });
     return;
   }
   if (req.method === "POST" && url.pathname === "/v1/chat/completions") {

@@ -1422,6 +1422,141 @@ mod tests {
         assert!(p.join("QM/memory/writing-progress.md").is_file());
         fs::write(p.join("QM/memory/timeline.md"), "重建").map_err(ioerr)
     }
+
+    fn write_fixture_file(project: &Path, relative: &str, content: &str) {
+        let file = project.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+
+    #[test]
+    fn migration_preserves_author_edits_from_tracking_markdown() {
+        let (_temp, project) = fixture();
+        for (path, content) in [
+            (
+                ".novel/character-states.json",
+                r#"{"characters":[{"characterName":"陆秋","status":"疲惫"},{"characterName":"赵禾","currentLocation":"北门","status":"受伤"}]}"#,
+            ),
+            (
+                "QM/tracking/角色状态.md",
+                "## 陆秋\n- **状态**：伤势好转\n- **当前位置**：南门\n- **公众形象**：过路旅商\n- **待回收伏笔**：F1、F2\n## 赵禾\n- **状态**：正常\n- **当前位置**：未知\n## 未登记\n- **状态**：平安",
+            ),
+            (
+                ".novel/foreshadowing-tracker.json",
+                r#"{"items":[{"id":"F1","name":"口令","status":"planted"},{"id":"F2","name":"空马车","status":"advanced"},{"id":"F3","name":"旧信","status":"planted"}]}"#,
+            ),
+            (
+                "QM/tracking/伏笔.md",
+                "## 活跃伏笔\n| F1 | 口令 | 第1章 | 第4章 | 埋设 | 高 | 陆秋、赵禾 | 作者备注 |\n| F3 | 旧信 | 第1章 | 无 | 埋设 | 中 | | |\n## 已放弃伏笔\n| F2 | 空马车 | 第2章 | 第3章 | 已改走另一条线 |",
+            ),
+            (".novel/timeline.json", r#"{"entries":[{"chapterNumber":1,"event":"例行换岗"}]}"#),
+            ("QM/tracking/时间线.md", "| 第1章 | 例行换岗 |\n| 第3章 | 城门更换口令 |\n| 非章节 | 不纳入时间线 |"),
+        ] {
+            write_fixture_file(&project, path, content);
+        }
+
+        run(&project, Mode::Apply, |_| {}, worker).unwrap();
+        let load = |name: &str| -> serde_json::Value {
+            serde_json::from_str(
+                &fs::read_to_string(project.join(".qmai/novel").join(name)).unwrap(),
+            )
+            .unwrap()
+        };
+        let characters = load("character-states.json");
+        assert_eq!(
+            characters["characters"][0],
+            serde_json::json!({
+                "characterName": "陆秋", "status": "伤势好转", "generatedStatus": "疲惫",
+                "currentLocation": "南门", "publicImage": "过路旅商", "pendingForeshadowing": ["F1", "F2"],
+            })
+        );
+        assert_eq!(characters["characters"][1]["status"], "受伤");
+        assert_eq!(characters["characters"][1]["currentLocation"], "北门");
+        let clues = load("foreshadowing-tracker.json");
+        assert_eq!(clues["items"][0]["notes"], "作者备注");
+        assert_eq!(clues["items"][0]["expectedResolveChapter"], 4);
+        assert_eq!(clues["items"][0]["importance"], "high");
+        assert_eq!(
+            clues["items"][0]["relatedCharacters"],
+            serde_json::json!(["陆秋", "赵禾"])
+        );
+        assert_eq!(clues["items"][1]["status"], "abandoned");
+        assert_eq!(clues["items"][1]["notes"], "已改走另一条线");
+        assert!(clues["items"][2]["importance"].is_null());
+        assert_eq!(
+            load("timeline.json")["entries"],
+            serde_json::json!([
+                {"chapterNumber": 1, "event": "例行换岗"},
+                {"chapterNumber": 3, "event": "城门更换口令", "manual": true}
+            ])
+        );
+    }
+
+    #[test]
+    fn tracking_conflicts_stop_migration_before_changing_the_original_book() {
+        let (_temp, project) = fixture();
+        write_fixture_file(
+            &project,
+            ".novel/character-states.json",
+            r#"{"characters":[{"characterName":"陆秋","currentLocation":"北门"}]}"#,
+        );
+        write_fixture_file(
+            &project,
+            "QM/tracking/角色状态.md",
+            "## 陆秋\n- **当前位置**：南门",
+        );
+        let original = fingerprint(&project).unwrap();
+        let error = run(
+            &project,
+            Mode::DryRun,
+            |_| {},
+            |_| panic!("冲突必须在重建前发现"),
+        )
+        .err()
+        .expect("应报告人工字段冲突");
+        assert!(error.contains("人工字段存在冲突"));
+        assert!(error.contains("陆秋"));
+        assert!(error.contains("currentLocation"));
+        assert_eq!(fingerprint(&project).unwrap(), original);
+    }
+
+    #[test]
+    fn malformed_tracking_records_are_reported_before_rebuilding() {
+        for (file, content, message) in [
+            ("character-states.json", "{", "格式损坏"),
+            (
+                "character-states.json",
+                r#"{"characters":[{"characterName":""}]}"#,
+                "第 1 条",
+            ),
+            (
+                "foreshadowing-tracker.json",
+                r#"{"items":[{"id":"F1","name":""}]}"#,
+                "第 1 条",
+            ),
+            (
+                "timeline.json",
+                r#"{"entries":[{"chapterNumber":"3","event":"更换口令"}]}"#,
+                "第 1 条",
+            ),
+        ] {
+            let (_temp, project) = fixture();
+            write_fixture_file(&project, &format!(".novel/{file}"), content);
+            let original = fingerprint(&project).unwrap();
+            let error = run(
+                &project,
+                Mode::DryRun,
+                |_| {},
+                |_| panic!("数据错误必须在重建前发现"),
+            )
+            .err()
+            .expect("应报告追踪文件格式错误");
+            assert!(error.contains(file), "{error}");
+            assert!(error.contains(message), "{error}");
+            assert_eq!(fingerprint(&project).unwrap(), original);
+        }
+    }
+
     #[test]
     fn dry_run_does_not_touch_project_or_parent() {
         let (_dir, p) = fixture();
@@ -1497,6 +1632,44 @@ mod tests {
         assert!(!external(&p).exists());
     }
     #[test]
+    fn migration_rewrites_known_snapshot_and_metadata_paths_without_changing_prose() {
+        use serde_json::json;
+        let (_dir, book) = fixture();
+        let absolute = book.to_string_lossy().replace('\\', "/");
+        let old_path = format!("{absolute}/.novel/fanfic-canon.md");
+        let new_path = format!("{absolute}/.qmai/novel/fanfic-canon.md");
+        let unrelated = format!("{absolute}/QM/chapters/正文.md");
+        let manifest = json!({"files": {
+            old_path.clone(): {"hash": "same-file"},
+            unrelated.clone(): {"hash": "body"},
+            "./retrieval/volume-1.md": {"hash": "note"},
+        }});
+        let path = ".qmai/file-snapshot.json";
+        write_fixture_file(&book, path, &manifest.to_string());
+        write_fixture_file(&book, ".qmai/notes.json", &json!({
+            "sourcePaths": [old_path, "./QM/tracking/上下文.md", unrelated],
+            "title": "./QM/tracking/上下文.md",
+        }).to_string());
+        write_fixture_file(&book, ".qmai/.state.json.1795850000000.tmp", "partial old write");
+        write_fixture_file(&book, ".qmai/.state.json.manual.tmp", "keep author note");
+
+        run(&book, Mode::Apply, |_| (), worker).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&fs::read_to_string(book.join(path)).unwrap()).unwrap();
+        assert_eq!(snapshot["files"], json!({
+            new_path.clone(): {"hash": "same-file"},
+            unrelated.clone(): {"hash": "body"},
+            "./.qmai/retrieval/volume-1.md": {"hash": "note"},
+        }));
+        let note: serde_json::Value = serde_json::from_str(&fs::read_to_string(book.join(".qmai/notes.json")).unwrap()).unwrap();
+        assert_eq!(note, json!({
+            "sourcePaths": [new_path, "./QM/memory/writing-progress.md", unrelated],
+            "title": "./QM/tracking/上下文.md",
+        }));
+        assert!(!book.join(".qmai/.state.json.1795850000000.tmp").exists());
+        assert_eq!(fs::read_to_string(book.join(".qmai/.state.json.manual.tmp")).unwrap(), "keep author note");
+    }
+
+    #[test]
     fn only_known_generated_outputs_are_retired() {
         use serde_json::json;
         let (_dir, p) = fixture();
@@ -1504,8 +1677,8 @@ mod tests {
         fs::create_dir_all(&output).unwrap();
         let patch = |n: i64| json!({"sharedWiki":true,"entries":[{"entryId":format!("chapter:{n}"),"entryType":"chapter","title":"章","mergeStrategy":"merge-by-entry-id","fields":{},"sources":[{"chapterNumber":n,"snapshotId":format!("chapter-{n}")}]}]});
         let output_json = |n: i64| json!({"snapshotWikiFields":{"chapterNumber":n},"wikiUpdatePatch":patch(n),"graphDerivation":{"nodes":[],"edges":[]}});
-        let search = json!({"documentId":"chapter:1","title":"章","sections":[]});
-        let vector = json!({"documentId":"chapter:1","chunks":[]});
+        let search = json!({"documentId":"chapter:1","title":"章","sections":[{"name":"事件","content":"渡船离港","weight":1.5}]});
+        let vector = json!({"documentId":"chapter:1","chunks":[{"kind":"event","text":"渡船离港","metadata":{"chapterNumber":1,"snapshotId":"chapter-1"}}]});
         let mut positive = output_json(1);
         positive["searchIndexText"] = search.clone();
         positive["vectorIndexText"] = vector.clone();
@@ -1523,7 +1696,13 @@ mod tests {
         fs::create_dir(&community).unwrap();
         let summary = r#"{ "communityId": 5, "nodeCount": 6, "summary": "旧摘要", "generatedAt":"时间", "topNodes":[] }"#;
         fs::write(community.join("5.json"), summary).unwrap();
-        fs::write(p.join(".qmai/ingest-cache.json"), r#"{"entries":{}}"#).unwrap();
+        write_fixture_file(&p, ".qmai/ingest-cache.json", r#"{"entries":{"chapter-1":{"hash":"sample","timestamp":1000,"filesWritten":["chapter.md"]}}}"#);
+        write_fixture_file(&p, ".qmai/dedup-scan-cache.json", r#"{"version":1,"projectId":"book","scannedAt":1000,"groups":[]}"#);
+        write_fixture_file(&p, ".qmai/foreshadowing-scan-cache.json", r#"{"version":1,"projectId":"book","scannedAt":1000,"issues":[]}"#);
+        let backup = ".qmai/page-history/foreshadowing-bulk-2026-11-28T01-00-00-000Z";
+        write_fixture_file(&p, &format!("{backup}/foreshadowing-tracker.json"), r#"{"items":[{"id":"F187"}],"lastSerial":188}"#);
+        write_fixture_file(&p, &format!("{backup}/wiki_tracking_伏笔.md"), "已清理的自动摘要");
+        write_fixture_file(&p, ".qmai/page-history/foreshadowing-随手稿.md", "作者另留的札记");
         fs::write(p.join(".qmai/dedup-queue.json"), "待执行").unwrap();
         fs::write(p.join(".qmai/.作者.tmp"), "私有备忘").unwrap();
         let snapshots = p.join(".novel/snapshots");
@@ -1532,8 +1711,12 @@ mod tests {
  \"summary\": \"原文\"  }";
         fs::write(snapshots.join("001.snapshot.json"), original).unwrap();
         let report = run(&p, Mode::Apply, |_| (), worker).unwrap();
-        assert_eq!(report.retired_artifacts.len(), 7);
+        assert_eq!(report.retired_artifacts.len(), 10);
         assert!(report.retired_artifacts.values().all(|n| *n == 1));
+        assert!(!p.join(backup).exists());
+        assert_eq!(fs::read_to_string(p.join(".qmai/page-history/foreshadowing-随手稿.md")).unwrap(), "作者另留的札记");
+        let tracker: serde_json::Value = serde_json::from_slice(&fs::read(p.join(".qmai/novel/foreshadowing-tracker.json")).unwrap()).unwrap();
+        assert_eq!(tracker["lastSerial"], 188);
         assert_eq!(
             fs::read_dir(p.join(".qmai/novel/chapter-ingest-output"))
                 .unwrap()

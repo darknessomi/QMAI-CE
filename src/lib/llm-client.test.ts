@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { streamChat } from "./llm-client"
+import * as transport from "./tauri-fetch"
 // `isFetchNetworkError` still lives in ./tauri-fetch (implemented there since
 // the helper was introduced); commit 01aab5f only dropped llm-client's
 // pass-through re-export of it, so the equivalent import is the origin module.
@@ -316,5 +317,61 @@ describe("streamChat network retry", () => {
     expect(tokens.join("")).toBe("ok")
     expect(done).toBe(true)
     expect(error).toBeNull()
+  })
+
+  it.each(["成功", "HTTP 错误", "传输异常"] as const)("桌面 HTTP 客户端被拒时浏览器回退%s", async (outcome) => {
+    const native = vi.fn().mockResolvedValue(Response.json({
+      error: { message: "client not allowed: tauri-plugin-http" },
+    }, { status: 403 }))
+    vi.spyOn(transport, "getHttpFetch").mockResolvedValue(native)
+    const web = vi.fn()
+    if (outcome === "成功") {
+      web.mockResolvedValue(new Response(
+        'data: {"choices":[{"delta":{"content":"浏览器返回"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "Content-Type": "text/event-stream" } },
+      ))
+    } else if (outcome === "HTTP 错误") {
+      web.mockResolvedValue(new Response("测试服务繁忙", { status: 503, statusText: "Unavailable" }))
+    } else {
+      web.mockRejectedValue(new Error("本地测试传输失败"))
+    }
+    vi.stubGlobal("fetch", web)
+    const callbacks = { onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn() }
+    await streamChat(config, [{ role: "user", content: "测试切换" }], callbacks)
+    expect(native).toHaveBeenCalledTimes(1)
+    expect(web).toHaveBeenCalledTimes(1)
+    expect(web.mock.calls[0][0]).toBe(native.mock.calls[0][0])
+    expect(web.mock.calls[0][1].body).toBe(native.mock.calls[0][1].body)
+    if (outcome === "成功") {
+      expect(callbacks.onToken).toHaveBeenCalledExactlyOnceWith("浏览器返回")
+      expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+      expect(callbacks.onError).not.toHaveBeenCalled()
+    } else {
+      expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        message: outcome === "HTTP 错误" ? "HTTP 503: Unavailable — 测试服务繁忙" : "本地测试传输失败",
+      }))
+      expect(callbacks.onDone).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(["AbortError", "TypeError"] as const)("等待接口超时后将 %s 报为请求超时", async (errorType) => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(errorType === "AbortError"
+          ? new DOMException("The operation was aborted", "AbortError")
+          : new TypeError("Load failed"))
+      }, { once: true })
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+    const callbacks = { onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn() }
+    const pending = streamChat(config, [{ role: "user", content: "测试超时" }], callbacks)
+    await vi.runAllTimersAsync()
+    await pending
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: expect.stringContaining("Request timed out after 30 min"),
+    }))
+    expect(callbacks.onDone).not.toHaveBeenCalled()
   })
 })

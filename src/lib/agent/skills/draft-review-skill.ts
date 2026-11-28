@@ -457,6 +457,16 @@ function buildRepairPrompt(
   ].join("\n");
 }
 
+function deviationCharacter(deviation: Deviation): string | undefined {
+  if (deviation.type === "cognition") {
+    return deviation.memoryEvidence.match(/^记忆中心记录：(.+?) 不知道「/)?.[1];
+  }
+  if (deviation.type === "state") {
+    return deviation.memoryEvidence.match(/^角色状态（(.+?)）：/)?.[1];
+  }
+  return undefined;
+}
+
 export async function runDraftReviewSkill(
   input: DraftReviewInput,
   options?: { llmConfig?: LlmConfig; signal?: AbortSignal },
@@ -481,23 +491,21 @@ export async function runDraftReviewSkill(
   }
 
   let currentDraft = input.draftChapterText;
-  let deviations = identifyDeviations(currentDraft, evidence);
+  const focusChars = input.mode === "incremental" && input.previousRound
+    ? new Set(input.previousRound.deviations.map(deviationCharacter))
+    : null;
+  const reviewDraft = (text: string) => {
+    const deviations = identifyDeviations(text, evidence);
+    if (!focusChars) return deviations;
+    return deviations.filter((deviation) => {
+      const character = deviationCharacter(deviation);
+      return character !== undefined && focusChars.has(character);
+    });
+  };
+  let deviations = reviewDraft(currentDraft);
   let retryRound = 0;
   let truncated = false;
   const repairLog: string[] = [];
-
-  // incremental 模式：仅校验 previousRound 偏差涉及的角色相关项
-  if (input.mode === "incremental" && input.previousRound) {
-    const focusChars = new Set<string>();
-    for (const d of input.previousRound.deviations) {
-      const m = d.memoryEvidence.match(/（([^）]+)）/);
-      if (m) focusChars.add(m[1]);
-    }
-    deviations = deviations.filter((d) => {
-      const m = d.memoryEvidence.match(/（([^）]+)）/);
-      return m ? focusChars.has(m[1]) : false;
-    });
-  }
 
   if (deviations.length === 0) {
     return {
@@ -564,20 +572,7 @@ export async function runDraftReviewSkill(
       repairLog.push(
         `第 ${retryRound} 轮修复完成，已修订 ${deviations.length} 项偏差。`,
       );
-      // 增量重校
-      deviations = identifyDeviations(currentDraft, evidence);
-      // 若 incremental 模式继续保留焦点
-      if (input.mode === "incremental" && input.previousRound) {
-        const focusChars = new Set<string>();
-        for (const d of input.previousRound.deviations) {
-          const m = d.memoryEvidence.match(/（([^）]+)）/);
-          if (m) focusChars.add(m[1]);
-        }
-        deviations = deviations.filter((d) => {
-          const m = d.memoryEvidence.match(/（([^）]+)）/);
-          return m ? focusChars.has(m[1]) : false;
-        });
-      }
+      deviations = reviewDraft(currentDraft);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       repairLog.push(`第 ${retryRound} 轮修复失败：${msg}，终止修复。`);

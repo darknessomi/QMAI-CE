@@ -15,3 +15,6 @@ pub mod project;
 pub mod reader_window;
 pub mod sag;
 pub mod writing_wake_lock;
+
+#[cfg(all(test, unix))]
+mod cli_transport_tests;

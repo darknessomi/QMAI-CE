@@ -36,10 +36,14 @@ import {
   getQueue,
   pauseQueue,
   restoreQueue,
+  getMergeCounts,
+  getMergeLogs,
+  onDedupMergeComplete,
 } from "./dedup-queue"
 import { executeMerge } from "./dedup-runner"
 import { registerDedupScanSessionApi } from "./dedup-scan-session"
 import { readFile, writeFileAtomic } from "@/commands/fs"
+import { getProjectPathById } from "@/lib/project-identity"
 import { useWikiStore } from "@/stores/wiki-store"
 import { DedupRollbackError, type DuplicateGroup } from "./dedup"
 
@@ -94,6 +98,70 @@ beforeEach(async () => {
 })
 
 describe("dedup-queue — basic enqueue + processing", () => {
+  it("项目未登记时记录合并失败，不向模型发送候选", async () => {
+    vi.mocked(getProjectPathById).mockResolvedValueOnce(null)
+    const group = makeGroup(["甲", "乙"])
+    const id = await enqueueMerge(TEST_ID, group, "甲")
+    await flushMicrotasks(25)
+    expect(getQueue()).toEqual([expect.objectContaining({
+      id, group, status: "failed", error: expect.stringContaining("项目未在注册表中找到"),
+    })])
+    expect(mockExecuteMerge).not.toHaveBeenCalled()
+    expect(mockWriteFile).toHaveBeenLastCalledWith(`${TEST_PATH}/.qmai/dedup-queue.json`, expect.stringContaining('"status": "failed"'))
+  })
+
+  it("未配置模型时暂停后续合并，补齐配置后可从失败项继续", async () => {
+    const { llmConfig, providerConfigs } = useWikiStore.getState()
+    useWikiStore.setState({
+      llmConfig: useWikiStore.getInitialState().llmConfig,
+      providerConfigs: {}, aiChatModel: "", defaultLlmModel: "",
+    })
+    const first = makeGroup(["甲", "乙"])
+    const second = makeGroup(["丙", "丁"])
+    await enqueueMergeBatch(TEST_ID, [first, second])
+    await flushMicrotasks(35)
+
+    const [failed, waiting] = getQueue()
+    expect(failed).toMatchObject({ group: first, status: "failed", error: expect.stringContaining("LLM 未配置") })
+    expect(waiting).toMatchObject({ group: second, status: "awaiting_resume" })
+    expect(getMergeLogs().join("\n")).toContain("LLM 未配置")
+    expect(mockExecuteMerge).not.toHaveBeenCalled()
+    const persisted = JSON.parse(mockWriteFile.mock.lastCall![1])
+    expect(persisted.map((task: { status: string }) => task.status)).toEqual(["failed", "awaiting_resume"])
+
+    useWikiStore.setState({ llmConfig, providerConfigs, aiChatModel: "gpt-4" })
+    mockExecuteMerge.mockResolvedValue({ canonicalContent: "", canonicalPath: "", rewrites: [], pagesToDelete: [], backup: [] })
+    await retryTask(failed.id)
+    await flushMicrotasks(35)
+    expect(getQueue()).toEqual([expect.objectContaining({ id: waiting.id, status: "awaiting_resume" })])
+    await resumePausedMerges(TEST_ID)
+    await flushMicrotasks(35)
+    expect(mockExecuteMerge).toHaveBeenCalledTimes(2)
+    expect(getMergeCounts(TEST_ID)).toEqual({ merged: 2, skipped: 0, cancelled: 0 })
+    expect(getQueue()).toHaveLength(0)
+  })
+
+  it("完成订阅者报错时仍通知其他订阅者并完成队列", async () => {
+    mockExecuteMerge.mockResolvedValue({ canonicalContent: "", canonicalPath: "", rewrites: [], pagesToDelete: [], backup: [] })
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const error = new Error("模拟订阅者失败")
+    const broken = onDedupMergeComplete(() => { throw error })
+    const delivered = vi.fn()
+    const unsubscribe = onDedupMergeComplete(delivered)
+    try {
+      const group = makeGroup(["a", "b"])
+      const id = await enqueueMerge(TEST_ID, group, "a")
+      await flushMicrotasks(35)
+      expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id, group, projectId: TEST_ID }))
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("listener failed"), error)
+      expect(getQueue()).toHaveLength(0)
+    } finally {
+      unsubscribe()
+      broken()
+      log.mockRestore()
+    }
+  })
+
   it.each(["完成", "候选文件不存在"])("%s时，候选移除通知看到的队列已经移除该组", async (reason) => {
     if (reason === "完成") {
       mockExecuteMerge.mockResolvedValue({ canonicalContent: "", canonicalPath: "", rewrites: [], pagesToDelete: [], backup: [] })
@@ -376,6 +444,30 @@ describe("dedup-queue — cancel / delete", () => {
 })
 
 describe("dedup-queue — pauseQueue / restoreQueue", () => {
+  it("恢复旧版任务和计数，忽略同一磁盘队列中的其他项目任务", async () => {
+    const task = { canonicalSlug: "a", error: null, addedAt: 1, retryCount: 0, status: "pending" }
+    const group = makeGroup(["a", "b"])
+    const progressCounts = { merged: 1, skipped: 2, cancelled: 3 }
+    mockReadFile.mockResolvedValueOnce(JSON.stringify([
+      { ...task, id: "legacy", group, progressCounts },
+      { ...task, id: "another-project", group, projectId: TEST_ID_B },
+    ]))
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      await restoreQueue(TEST_ID, TEST_PATH)
+      expect(getQueue()).toEqual([{ ...task, id: "legacy", group, projectId: TEST_ID, status: "awaiting_resume" }])
+      expect(getMergeCounts(TEST_ID)).toEqual(progressCounts)
+      expect(getMergeCounts(TEST_ID_B)).toEqual({ merged: 0, skipped: 0, cancelled: 0 })
+      expect(mockExecuteMerge).not.toHaveBeenCalled()
+      expect(JSON.parse(mockWriteFile.mock.lastCall![1])).toEqual([
+        expect.objectContaining({ id: "legacy", projectId: TEST_ID, progressCounts }),
+      ])
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Dropped 1 cross-project tasks"))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it("pauseQueue persists state, restoreQueue brings it back", async () => {
     let captured = ""
     mockWriteFile.mockImplementation(async (path: string, content: string) => {

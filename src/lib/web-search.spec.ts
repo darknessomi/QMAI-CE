@@ -36,9 +36,9 @@ import {
 
 const fetchMock = vi.fn()
 
-vi.mock("@/lib/tauri-fetch", () => ({
+vi.mock("@/lib/tauri-fetch", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/tauri-fetch")>(),
   getHttpFetch: async () => fetchMock,
-  isFetchNetworkError: () => false,
 }))
 
 function makeResponse(status: number, body: unknown): Response {
@@ -381,5 +381,102 @@ describe("内置插件「网页搜索」全局闸门", () => {
     await webSearchDetailed("查询", config, 1)
 
     expect(fetchMock).toHaveBeenCalled()
+  })
+})
+
+describe("网页搜索请求和错误诊断", () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+    setBuiltinPluginEnabled("web-search", true)
+  })
+
+  it("SearXNG 保留反代子路径，改用当前查询和分类参数", async () => {
+    fetchMock.mockResolvedValue(makeResponse(200, {
+      results: [
+        { url: "https://www.example.com/report", title: "河道报告", content: "水位记录" },
+        { title: "没有链接的条目" },
+      ],
+    }))
+    const settings: SearchApiConfig = {
+      provider: "searxng",
+      apiKey: "",
+      searXngUrl: "search.example.com/sx/search/?stale=1#section",
+      searXngCategories: ["science", "news"],
+    }
+    expect(await webSearch("河道 趋势", settings, 2)).toEqual([
+      { title: "河道报告", url: "https://www.example.com/report", snippet: "水位记录", source: "example.com" },
+    ])
+    const [endpoint, options] = fetchMock.mock.calls[0]
+    const url = new URL(endpoint)
+    expect(url.origin + url.pathname).toBe("https://search.example.com/sx/search")
+    expect(Object.fromEntries(url.searchParams)).toEqual({ q: "河道 趋势", format: "json", categories: "science,news" })
+    expect(url.hash).toBe("")
+    expect(options).toEqual({ method: "GET", headers: { Accept: "application/json" } })
+  })
+
+  it("SearXNG 缺少分类时回退到 general，未配置和非法地址在联网前拒绝", async () => {
+    await expect(webSearch("河道", config("none"))).rejects.toThrow("Select a search provider")
+    await expect(webSearch("河道", config("searxng", ""))).rejects.toThrow("Add a SearXNG instance URL")
+    await expect(webSearch("河道", { ...config("searxng", ""), searXngUrl: "http://[" }))
+      .rejects.toThrow("Invalid SearXNG instance URL")
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockResolvedValueOnce(makeResponse(200, { results: [] }))
+
+    await expect(webSearch("河道", {
+      ...config("searxng", ""), searXngUrl: "https://search.example.com", searXngCategories: [],
+    })).resolves.toEqual([])
+    expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get("categories")).toBe("general")
+  })
+
+  it("SerpApi 用已选引擎解析非通用结果列表并限制回传数量", async () => {
+    fetchMock.mockResolvedValueOnce(makeResponse(200, {
+      images_results: [
+        { original: "https://example.com/map.png", title: "河网地图", description: "地形" },
+        { thumbnail: "https://example.com/other.png", title: "其他图片" },
+      ],
+    }))
+    const result = await webSearch("河网", {
+      ...config("serpapi"), providerConfigs: { serpapi: { apiKey: "fixture-key", serpApiEngine: "google_images" } },
+    }, 1)
+    expect(result).toEqual([
+      { title: "河网地图", url: "https://example.com/map.png", snippet: "地形", source: "example.com" },
+    ])
+    const request = new URL(fetchMock.mock.calls[0][0])
+    expect(Object.fromEntries(request.searchParams)).toEqual({
+      engine: "google_images", num: "1", q: "河网", api_key: "fixture-key",
+    })
+    fetchMock.mockResolvedValueOnce(makeResponse(200, { error: "quota exceeded" }))
+    await expect(webSearch("河网", config("serpapi"))).rejects.toThrow("SerpApi search failed: quota exceeded")
+  })
+
+  it("Tavily 发送搜索参数并把来源域名映射到统一结果", async () => {
+    fetchMock.mockResolvedValueOnce(makeResponse(200, {
+      results: [{ title: "河道报告", url: "https://www.example.com/rivers", content: "流量记录" }],
+    }))
+    await expect(webSearchDetailed("河道", config("tavily"), 3)).resolves.toEqual({
+      results: [{ title: "河道报告", url: "https://www.example.com/rivers", snippet: "流量记录", source: "example.com" }],
+    })
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toBe("https://api.tavily.com/search")
+    expect(JSON.parse(options.body)).toEqual({
+      api_key: "test-key", query: "河道", max_results: 3, search_depth: "advanced", include_answer: false,
+    })
+  })
+
+  it.each([
+    ["bocha", "Bocha", "api.bochaai.com"], ["qiniu", "Qiniu", "api.qnaigc.com"],
+    ["metaso", "Metaso", "metaso.cn"], ["tavily", "Tavily", "api.tavily.com"],
+    ["serpapi", "SerpApi", "serpapi.com"], ["searxng", "SearXNG", "the SearXNG instance"],
+  ] as const)("%s 区分服务拒绝、网络故障和取消", async (provider, service, host) => {
+    const settings = { ...config(provider), searXngUrl: "https://search.example.com" }
+    fetchMock.mockResolvedValueOnce(new Response("rate limited", { status: 429 }))
+    await expect(webSearch("河道", settings)).rejects.toThrow(`${service} search failed (429): rate limited`)
+
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await expect(webSearch("河道", settings)).rejects.toThrow(`Network error reaching ${host}`)
+
+    const cancelled = new DOMException("请求取消", "AbortError")
+    fetchMock.mockRejectedValueOnce(cancelled)
+    await expect(webSearch("河道", settings)).rejects.toBe(cancelled)
   })
 })

@@ -727,12 +727,6 @@ const WritingTextarea = forwardRef<WritingTextareaHandle, WritingTextareaProps>(
 );
 
 function WikiEditorInner({ content, onSave, formatToolbar = false }: WikiEditorInnerProps) {
-  // Milkdown fires `markdownUpdated` once on initial parse before any
-  // user interaction. That one emit must not be forwarded as a save,
-  // otherwise just opening a file can overwrite its content with
-  // Milkdown's normalized-but-equivalent re-emit (or, worse, with a
-  // placeholder string that came back from a failed read).
-  const initialEmitConsumedRef = useRef(false);
   const actionRef = useRef(runOutlineToolbarAction);
   const [toolbarPosition, setToolbarPosition] = useState<{ top: number; left: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; text: string; from: number; to: number } | null>(null);
@@ -753,14 +747,8 @@ function WikiEditorInner({ content, onSave, formatToolbar = false }: WikiEditorI
             ...options,
             attributes: { ...(options.attributes ?? {}), "data-outline-milkdown": formatToolbar ? "true" : "false" },
           }));
-          initialEmitConsumedRef.current = false;
-          ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
-            if (!initialEmitConsumedRef.current) {
-              initialEmitConsumedRef.current = true;
-              return;
-            }
-            onSave(markdown);
-          });
+          // Milkdown 在初始化时记录原文，只有文档实际改变才会通知。
+          ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => onSave(markdown));
         })
         .use(commonmark)
         .use(outlineUnderlinePlugin)

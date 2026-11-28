@@ -1668,6 +1668,7 @@ export async function executeIngestWrites(
 ): Promise<string[]> {
   const pp = normalizePath(projectPath)
   const store = getStore()
+  const writeConvId = store.activeConversationId
 
   const [schema, index] = await Promise.all([
     tryReadFile(`${pp}/wiki/schema.md`),
@@ -1675,7 +1676,7 @@ export async function executeIngestWrites(
   ])
 
   const conversationHistory = store.messages
-    .filter((m) => m.role !== "system")
+    .filter((m) => m.conversationId === writeConvId && m.role !== "system")
     .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }))
 
   const writePrompt = [
@@ -1702,9 +1703,10 @@ export async function executeIngestWrites(
 
   conversationHistory.push({ role: "user", content: writePrompt })
 
-  store.addMessage("user", writePrompt)
-  const writeConvId = store.activeConversationId
-  if (writeConvId) store.startStreaming(writeConvId)
+  if (writeConvId && getStore().conversations.some((conversation) => conversation.id === writeConvId)) {
+    store.addMessage("user", writePrompt, writeConvId)
+    store.startStreaming(writeConvId)
+  }
 
   let accumulated = ""
 
@@ -1731,14 +1733,18 @@ export async function executeIngestWrites(
     {
       onToken: (token) => {
         accumulated += token
-        const cid = getStore().activeConversationId
-        if (cid) getStore().appendStreamToken(token, cid)
+        const current = getStore()
+        if (writeConvId && current.isConversationStreaming(writeConvId)) current.appendStreamToken(token, writeConvId)
       },
       onDone: () => {
-        getStore().finalizeStream(accumulated)
+        const current = getStore()
+        if (writeConvId && current.isConversationStreaming(writeConvId)) current.finalizeStream(accumulated, undefined, writeConvId)
       },
       onError: (err) => {
-        getStore().finalizeStream(`Error generating wiki files: ${err.message}`)
+        const current = getStore()
+        if (writeConvId && current.isConversationStreaming(writeConvId)) {
+          current.finalizeStream(`生成知识库文件失败：${err.message}`, undefined, writeConvId)
+        }
       },
     },
     signal,
@@ -1771,11 +1777,11 @@ export async function executeIngestWrites(
     }
   }
 
-  if (writtenPaths.length > 0) {
-    const fileList = writtenPaths.map((p) => `- ${p}`).join("\n")
-    getStore().addMessage("system", `已写入知识库文件：\n${fileList}`)
-  } else {
-    getStore().addMessage("system", "未写入任何文件。LLM 响应中未包含有效的文件块。")
+  if (writeConvId) {
+    const summary = writtenPaths.length > 0
+      ? `已写入知识库文件：\n${writtenPaths.map((p) => `- ${p}`).join("\n")}`
+      : "未写入任何文件。LLM 响应中未包含有效的文件块。"
+    getStore().addMessage("system", summary, writeConvId)
   }
 
   return writtenPaths

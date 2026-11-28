@@ -608,6 +608,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_non_project_directory_is_rejected_but_markdown_directory_can_be_initialized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(validate_wiki_project_root(&root.join("missing"))
+            .unwrap_err()
+            .contains("路径不存在"));
+        assert!(validate_wiki_project_root(root)
+            .unwrap_err()
+            .contains("未识别到小说项目"));
+        assert!(!root.join("schema.md").exists());
+
+        let manuscript = root.join("已有正文.md");
+        fs::write(&manuscript, "# 初稿\n\n这里是原文。").unwrap();
+        assert!(validate_wiki_project_root(&manuscript)
+            .unwrap_err()
+            .contains("路径不是文件夹"));
+        validate_wiki_project_root(root).unwrap();
+
+        assert!(root.join("QM").is_dir());
+        assert!(fs::read_to_string(root.join("schema.md"))
+            .unwrap()
+            .contains("QM/chapters/"));
+        assert_eq!(fs::read_to_string(manuscript).unwrap(), "# 初稿\n\n这里是原文。");
+    }
+
+    #[test]
+    fn project_rename_checks_names_and_collisions_before_moving_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let book = create_project_impl("River".into(), tmp.path().to_string_lossy().into()).unwrap();
+        let chapter = Path::new(&book.path).join("QM/chapters/第1章.md");
+        fs::write(&chapter, "渡口正文").unwrap();
+        fs::create_dir(tmp.path().join("已占用")).unwrap();
+        for (title, diagnostic) in [
+            (" ", "小说名称不能为空"),
+            ("小说/分卷", "不能包含路径符号"),
+            ("river", "Windows 不区分大小写"),
+            ("已占用", "目录已存在"),
+        ] {
+            let error = match rename_project(book.path.clone(), title.into()) {
+                Err(error) => error,
+                Ok(_) => panic!("非法名称被接受：{title}"),
+            };
+            assert!(error.contains(diagnostic), "{error}");
+            assert_eq!(fs::read_to_string(&chapter).unwrap(), "渡口正文");
+        }
+
+        let renamed = rename_project(book.path.clone(), " 渡口 ".into()).unwrap();
+        assert_eq!(renamed.name, "渡口");
+        assert!(!Path::new(&book.path).exists());
+        assert_eq!(
+            fs::read_to_string(Path::new(&renamed.path).join("QM/chapters/第1章.md")).unwrap(),
+            "渡口正文"
+        );
+        assert_eq!(crate::project_migration::project_format(Path::new(&renamed.path)).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn cover_copy_preserves_content_and_leaves_existing_cover_on_invalid_input() {
+        let tmp = tempfile::tempdir().unwrap();
+        let book = create_project_impl("封面测试".into(), tmp.path().to_string_lossy().into()).unwrap();
+        let source = tmp.path().join("封面.PNG");
+        let pixels = include_bytes!("../../icons/32x32.png");
+        fs::write(&source, pixels).unwrap();
+        let saved = save_project_cover(book.path.clone(), source.to_str().unwrap().into()).unwrap();
+        assert!(saved.ends_with("/.qmai/covers/cover.png"));
+        assert_eq!(fs::read(&saved).unwrap(), pixels);
+
+        let unsupported = tmp.path().join("封面.txt");
+        fs::write(&unsupported, "封面说明").unwrap();
+        let error = save_project_cover(book.path, unsupported.to_str().unwrap().into()).unwrap_err();
+        assert!(error.contains("封面仅支持"));
+        assert_eq!(fs::read(saved).unwrap(), pixels);
+        assert!(source.exists());
+    }
+
+    #[test]
     fn new_novel_has_current_format_and_future_format_blocks_initialization() {
         let tmp = tempfile::tempdir().unwrap();
         let book = create_project_impl("新书".into(), tmp.path().to_string_lossy().into()).unwrap();

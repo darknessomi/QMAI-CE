@@ -433,6 +433,68 @@ describe("loadReviewEvidence - I3 仲裁降级", () => {
 });
 
 describe("runDraftReviewSkill", () => {
+  beforeEach(async () => {
+    mockCognition.mockReset().mockResolvedValue(null);
+    mockCharacterStates.mockReset().mockResolvedValue({ characters: [], lastUpdated: "" });
+    mockForeshadowing.mockReset().mockResolvedValue({ items: [], lastUpdated: "" });
+    mockListSnapshots.mockReset().mockResolvedValue([]);
+    mockLoadSnapshot.mockReset().mockResolvedValue(null);
+    vi.mocked((await import("@/lib/llm-client")).streamChat).mockReset();
+  });
+
+  it("增量审稿仅修复上轮涉及的人物，保留其他角色仅供后续全量审稿", async () => {
+    const { hasUsableLlm } = await import("@/lib/has-usable-llm");
+    const { streamChat } = await import("@/lib/llm-client");
+    mockCognition.mockResolvedValue({
+      characters: [
+        { character: "李雷", knows: [], doesNotKnow: ["东岸暗渠"] },
+        { character: "小安", knows: [], doesNotKnow: ["渡船班次"] },
+      ],
+      readerKnows: [], lastUpdatedChapter: 3,
+    });
+    const llm = vi.mocked(streamChat);
+    llm.mockClear();
+    vi.mocked(hasUsableLlm).mockReturnValueOnce(false);
+    const input = { projectPath: "/proj", draftChapterNumber: 4, mode: "full" as const };
+    const previousRound = await runDraftReviewSkill({ ...input, draftChapterText: "李雷知道了东岸暗渠。" });
+    expect(previousRound.deviations).toHaveLength(1);
+    expect(previousRound.deviations[0].expected).toBe("李雷不知道东岸暗渠");
+    expect(previousRound).toMatchObject({ retryRound: 0, truncated: true, revisedDraft: "李雷知道了东岸暗渠。" });
+    expect(previousRound.repairSummary).toContain("未配置可用模型");
+    expect(llm).not.toHaveBeenCalled();
+
+    const repaired = "李雷沿河岸散步。小安知道了渡船班次。";
+    llm.mockImplementationOnce(async (_config, messages, callbacks) => {
+      expect(messages.at(-1)?.content).toContain("李雷不知道东岸暗渠");
+      callbacks.onToken(repaired);
+      callbacks.onDone();
+    });
+    const result = await runDraftReviewSkill({
+      ...input, mode: "incremental", previousRound,
+      draftChapterText: `${previousRound.revisedDraft}小安知道了渡船班次。`,
+    });
+    expect(result).toMatchObject({ retryRound: 1, truncated: false, deviations: [], revisedDraft: repaired });
+    expect(llm).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["空内容", "连接中断"] as const)("模型修订返回%s时保留草稿与原偏差", async (failure) => {
+    const { streamChat } = await import("@/lib/llm-client");
+    mockCognition.mockResolvedValue({
+      characters: [{ character: "李雷", knows: [], doesNotKnow: ["东岸暗渠"] }], readerKnows: [], lastUpdatedChapter: 3,
+    });
+    vi.mocked(streamChat).mockImplementationOnce(async (_config, _messages, callbacks) => {
+      if (failure === "连接中断") callbacks.onError(new Error(failure));
+      else callbacks.onDone();
+    });
+    const input = { projectPath: "/proj", draftChapterText: "李雷知道了东岸暗渠。", draftChapterNumber: 4, mode: "full" as const };
+    const stop = new AbortController();
+    const result = await runDraftReviewSkill(input, { signal: stop.signal });
+    expect(result).toMatchObject({ retryRound: 1, truncated: true, revisedDraft: input.draftChapterText });
+    expect(result.repairSummary).toContain(failure);
+    expect(result.deviations).toHaveLength(1);
+    expect(vi.mocked(streamChat).mock.lastCall?.[3]).toBeInstanceOf(AbortSignal);
+  });
+
   it("无偏差时直接返回原稿，无修复", async () => {
     const { loadCognitionState } =
       await import("@/lib/novel/character-cognition");

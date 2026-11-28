@@ -158,11 +158,11 @@ function parseSingleRoute(block: string): RouteRule | null {
 }
 
 function parseCategorySection(block: string, sectionTitle: string): DataSourceCategory[] {
-  const sectionPattern = new RegExp(`#### ${escapeRegExp(sectionTitle)}\\s*\\n((?:[^#].*\\n?)*)`, "m")
-  const match = block.match(sectionPattern)
+  const sectionPattern = new RegExp(`^#### ${escapeRegExp(sectionTitle)}[ \\t]*\\r?\\n`, "m")
+  const match = sectionPattern.exec(block)
   if (!match) return []
 
-  const content = match[1].trim()
+  const content = block.slice(match.index + match[0].length).split(/^#{1,6}[ \t]/m, 1)[0].trim()
   if (content === "无" || content === "- 无") return []
 
   const categories: DataSourceCategory[] = []

@@ -303,6 +303,7 @@ export function definePlugin(plugin, options = {}) {
 
     switch (method) {
       case "initialize":
+        if (isNotification) return;
         // 注意：**不要**把 request.params 打进日志 —— initialize 的 params._qmai.hostToken
         // 是宿主能力面凭据，落进日志等于把凭据交给日志读者。
         reply(id, {
@@ -318,6 +319,7 @@ export function definePlugin(plugin, options = {}) {
         if (!isNotification) reply(id, {});
         return;
       case "tools/list":
+        if (isNotification) return;
         reply(id, {
           tools: tools.map((tool) => ({
             name: tool.name,

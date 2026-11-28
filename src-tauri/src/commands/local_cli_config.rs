@@ -79,7 +79,14 @@ fn read_env_any<const N: usize>(keys: [&str; N]) -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
+#[cfg(test)]
+pub(super) const CLI_TEST_PROFILE: &str = "QMAI_TEST_CLI_PROFILE";
+
 pub fn resolve_home_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(profile) = std::env::var_os(CLI_TEST_PROFILE).filter(|value| !value.is_empty()) {
+        return Some(profile.into());
+    }
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -170,17 +177,38 @@ mod tests {
 
     #[test]
     fn current_environment_prefers_existing_proxy_values() {
-        let _guard = env_lock();
-        set_env("HTTP_PROXY", Some("http://proxy:7890"));
-        set_env("HTTPS_PROXY", Some("http://proxy:7890"));
-        set_env("ALL_PROXY", Some("http://proxy:7890"));
-        set_env("NO_PROXY", Some("localhost,127.0.0.1"));
+        const CHILD: &str = "QMAI_TEST_LOCAL_CLI_PROXY_ENV";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.env_clear();
+            #[cfg(not(windows))]
+            command.env("http_proxy", "http://fallback:7891");
+            let result = command
+                .args(["--exact", "commands::local_cli_config::tests::current_environment_prefers_existing_proxy_values"])
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", "http://proxy:7890")
+                .env("https_proxy", "http://lowercase:7892")
+                .env("ALL_PROXY", " ")
+                .env("NO_PROXY", "localhost,127.0.0.1")
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
+                .output()
+                .unwrap();
+            assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            return;
+        }
 
-        let info = current_local_cli_environment();
+        let mut command = tokio::process::Command::new("fixture");
+        let info = apply_local_cli_environment(&mut command);
         assert_eq!(info.http_proxy.as_deref(), Some("http://proxy:7890"));
-        assert_eq!(info.https_proxy.as_deref(), Some("http://proxy:7890"));
-        assert_eq!(info.all_proxy.as_deref(), Some("http://proxy:7890"));
+        #[cfg(not(windows))]
+        assert_eq!(info.https_proxy.as_deref(), Some("http://lowercase:7892"));
+        assert_eq!(info.all_proxy, None);
         assert_eq!(info.no_proxy.as_deref(), Some("localhost,127.0.0.1"));
+        let environment = command.as_std().get_envs().collect::<std::collections::HashMap<_, _>>();
+        assert!(environment.iter().any(|(key, value)| key.eq_ignore_ascii_case("ALL_PROXY") && value.is_none()));
+        #[cfg(not(windows))]
+        assert_eq!(environment[std::ffi::OsStr::new("http_proxy")], Some(std::ffi::OsStr::new("http://proxy:7890")));
     }
 
     fn tempdir_for_test() -> PathBuf {
@@ -193,20 +221,4 @@ mod tests {
         dir
     }
 
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        ENV_MUTEX.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn set_env(key: &str, value: Option<&str>) {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-        let lower = key.to_ascii_lowercase();
-        match value {
-            Some(value) => std::env::set_var(lower, value),
-            None => std::env::remove_var(lower),
-        }
-    }
 }

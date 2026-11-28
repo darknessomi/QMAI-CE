@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest"
+import { describe, expect, it, beforeEach, vi } from "vitest"
 import { RetrievalStore, type FsAdapter } from "./retrieval-store"
 import type { ChapterSnapshot } from "../chapter-ingest"
 
@@ -242,5 +242,77 @@ describe("RetrievalStore", () => {
   it("volumeNameToFileName maps correctly", () => {
     expect(store.volumeNameToFileName("第1卷")).toBe("volume-1.md")
     expect(store.volumeNameToFileName("第12卷")).toBe("volume-12.md")
+  })
+
+  it.each([true, false])("重建保留手写备注，撤下已无章节的卷（支持删除：%s）", async (supportsDelete) => {
+    const remove = vi.fn(async (path: string) => { mockFs.files.delete(path) })
+    if (supportsDelete) mockFs.fs.deleteFile = remove
+    const first = createMockSnapshot({ chapterNumber: 2, summary: "旧摘要" })
+    const removed = createMockSnapshot({ chapterNumber: 23 })
+    await store.buildFromSnapshots([first, removed], snapshot => `QM/chapters/${snapshot.chapterNumber}.md`, () => "")
+    const retainedPath = store.getVolumePath("第1卷")
+    const obsoletePath = store.getVolumePath("第3卷")
+    mockFs.files.set(retainedPath, mockFs.files.get(retainedPath)!
+      .replace("- 人工备注：", "- 人工备注：石桥班次以账簿为准\n次日再核对")
+      .replace("- 后续提醒：", "- 后续提醒：核对第 3 章"))
+    mockFs.files.set(`${store.retrievalDir}/notes.md`, "手写维保说明")
+    await store.buildFromSnapshots([{ ...first, summary: "新摘要" }], () => "", () => "new-hash")
+    expect(await store.getEntry(2)).toMatchObject({
+      summary: "新摘要", manualNotes: "石桥班次以账簿为准\n次日再核对",
+      manualReminders: "核对第 3 章", filePath: "QM/chapters/2.md",
+      sourceHash: "new-hash", indexStatus: "valid",
+    })
+    if (supportsDelete) {
+      expect(remove).toHaveBeenCalledExactlyOnceWith(obsoletePath)
+      expect(mockFs.files.has(obsoletePath)).toBe(false)
+    } else {
+      expect(mockFs.files.get(obsoletePath)).toBe("# 第3卷\n\n")
+    }
+    store.invalidateCache()
+    expect(await store.getVolumes()).toEqual([{ name: "第1卷", fileName: "volume-1.md", chapterStart: 1, chapterEnd: 2 }])
+    expect(await store.getEntry(23)).toBeNull()
+    expect(mockFs.files.get(`${store.retrievalDir}/notes.md`)).toBe("手写维保说明")
+  })
+
+  it("重读磁盘后区分正文冲突、失效哈希和缺少索引的章节", async () => {
+    await store.buildFromSnapshots([
+      createMockSnapshot({ chapterNumber: 2, foreshadowingChanges: ["既有设定", "新增伏笔：铜铃", "新增伏笔：铜铃"] }),
+      createMockSnapshot({ chapterNumber: 4, characterStateChanges: ["路人", "守卫：换岗", "守卫：休息"], timelineEvents: [] }),
+    ], snapshot => `QM/chapters/${snapshot.chapterNumber}.md`, snapshot => snapshot.chapterNumber === 2 ? "saved" : "")
+    const path = store.getVolumePath("第1卷")
+    mockFs.files.set(path, mockFs.files.get(path)!.replace("索引状态：有效", "索引状态：与正文冲突"))
+    store.invalidateCache()
+    expect(await store.validateEntry(2, "saved")).toEqual({ valid: false, status: "conflict" })
+    expect(await store.validateEntry(4, "saved")).toEqual({ valid: false, status: "maybe_outdated" })
+    expect(await store.validateEntry(99, "saved")).toEqual({ valid: false, status: "maybe_outdated" })
+    expect(await store.checkOutdatedEntries()).toEqual({
+      total: 2, outdated: 2, maybeOutdated: 1, conflict: 1,
+      chapterNumbers: { maybeOutdated: [4], conflict: [2] },
+    })
+    const index = await store.getInvertedIndex()
+    expect(index.foreshadowing["铜铃"]).toEqual([2])
+    expect(index.characters["守卫"]).toEqual([4])
+    expect(index.timeline["时间点A"]).toEqual([2])
+    expect(await store.getInvertedIndex()).toBe(index)
+  })
+
+  it("读取部分损坏的卷时跳过该卷，保留可读的条目", async () => {
+    await store.buildFromSnapshots([
+      createMockSnapshot({ chapterNumber: 1 }),
+      createMockSnapshot({ chapterNumber: 21 }),
+    ], () => "QM/chapters/fixture.md", () => "hash")
+    const oldRead = mockFs.fs.readFile
+    const corrupt = store.getVolumePath("第1卷")
+    mockFs.fs.readFile = async path => {
+      if (path === corrupt) throw new Error("卷暂不可读")
+      return oldRead(path)
+    }
+    store.invalidateCache()
+    expect((await store.getAllEntries()).map(entry => entry.chapterNumber)).toEqual([21])
+    const readDirectory = mockFs.fs.listDirectory
+    mockFs.fs.listDirectory = async () => { throw new Error("索引目录暂不可读") }
+    store.invalidateCache()
+    expect(await store.getAllEntries()).toEqual([])
+    mockFs.fs.listDirectory = readDirectory
   })
 })

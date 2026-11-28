@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MemoryCenterData, MemoryCenterSnapshotCard } from "@/lib/novel/memory-center"
 import { normalizeChapterSnapshot } from "@/lib/novel/snapshot-format"
 import { useWikiStore } from "@/stores/wiki-store"
+import { createDeferred } from "@/test-helpers/deferred"
 
 const hoisted = vi.hoisted(() => ({
   loadMemoryCenterData: vi.fn(),
@@ -15,6 +16,7 @@ const hoisted = vi.hoisted(() => ({
   readFile: vi.fn(),
   writeFile: vi.fn(),
   deleteFile: vi.fn(),
+  deleteChapterSnapshots: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", () => ({
@@ -28,6 +30,7 @@ vi.mock("@/lib/novel/chapter-ingest", () => ({
   loadSnapshot: hoisted.loadSnapshot,
   listSnapshotHistory: async () => [],
   syncSnapshotToMemory: hoisted.syncSnapshotToMemory,
+  deleteChapterSnapshots: hoisted.deleteChapterSnapshots,
 }))
 vi.mock("@/lib/novel/memory-center", () => ({
   loadMemoryCenterData: hoisted.loadMemoryCenterData,
@@ -39,7 +42,7 @@ vi.mock("@/components/editor/wiki-reader", () => ({
 import { MemoryCenterView } from "./memory-center-view"
 // 用真实 i18n 初始化，标签就按用户看到的中文断言；否则 t() 只会回显键名，
 // 「统计条写的是快照总数」这类断言就变成在比较键名，失去意义。
-import "@/i18n"
+import i18n from "@/i18n"
 
 let host: HTMLDivElement
 let root: Root
@@ -104,6 +107,10 @@ async function clickTab(label: string) {
   const tab = tabByLabel(label)
   expect(tab, `标签「${label}」应当存在`).toBeTruthy()
   await act(async () => { tab!.click() })
+}
+
+function button(label: string, scope: ParentNode = host) {
+  return [...scope.querySelectorAll("button")].find((element) => element.textContent?.trim() === label)!
 }
 
 beforeEach(() => {
@@ -171,6 +178,80 @@ describe("记忆中心：单页结构", () => {
     await act(async () => { open.click() })
     expect(host.querySelector('[data-testid="wiki-reader"]')?.textContent).toBe([...story, ...warnings].join("\n"))
     expect(hoisted.writeFile).not.toHaveBeenCalled()
+  })
+
+  it("退出快照详情保留列表滚动位置，也把焦点还给原按钮", async () => {
+    await render()
+    const scroller = host.querySelector<HTMLElement>('[data-ui="memory-body"]')!
+    scroller.scrollTop = 160
+    const original = button("查看记忆")
+    await act(async () => {
+      original.focus()
+      original.click()
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    })
+    expect(scroller.scrollTop).toBe(0)
+    expect(host.querySelector('[data-testid="wiki-reader"]')?.textContent).toContain("正文内容")
+    await act(async () => host.querySelector<HTMLButtonElement>("#memory-center-close-detail")!.click())
+    await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+    expect(scroller.scrollTop).toBe(160)
+    expect(document.activeElement?.id).toBe(original.id)
+  })
+
+  it("删除详情中的大纲记忆使用大纲编号，失败后仍可重试或取消", async () => {
+    const data = makeData()
+    const outline = data.snapshots.find((card) => card.chapterNumber === -7)!
+    outline.snapshotPath = `${PROJECT.path}/.qmai/novel/snapshots/outline-7.snapshot.md`
+    hoisted.loadMemoryCenterData.mockResolvedValue(data)
+    hoisted.deleteChapterSnapshots.mockReset().mockRejectedValueOnce(new Error("快照暂时无法写入")).mockImplementationOnce(async () => {
+      hoisted.loadMemoryCenterData.mockResolvedValue({ ...data, snapshots: data.snapshots.filter((card) => card !== outline) })
+    })
+    const translateMemory = (key: string) => i18n.t(`novel.memoryCenter.${key}`)
+    await render()
+    await clickTab("大纲快照")
+    const card = [...host.querySelectorAll('[data-ui="memory-snapshot"]')].find((element) => element.textContent?.includes("总大纲"))!
+    await act(async () => button(translateMemory("snapshots.openSnapshot"), card).click())
+    await act(async () => button(translateMemory("delete")).click())
+    expect(host.textContent).toContain(translateMemory("deleteConfirmTitle"))
+    await act(async () => button(translateMemory("cancel")).click())
+    expect(hoisted.deleteChapterSnapshots).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-ui="memory-detail"]')).toBeTruthy()
+
+    await act(async () => button(translateMemory("delete")).click())
+    await act(async () => button(translateMemory("deleteConfirmAction")).click())
+    expect(host.textContent).toContain("快照暂时无法写入")
+    expect(host.textContent).toContain(translateMemory("deleteConfirmTitle"))
+    await act(async () => button(translateMemory("deleteConfirmAction")).click())
+    expect(hoisted.deleteChapterSnapshots.mock.calls).toEqual([[PROJECT.path, -7], [PROJECT.path, -7]])
+    expect(host.textContent).toContain(translateMemory("deleteSuccess"))
+    expect(host.textContent).not.toContain("总大纲")
+    expect(host.textContent).toContain("人物小传")
+    expect(host.querySelector('[data-ui="memory-detail"]')).toBeNull()
+  })
+
+  it("切换派生记忆标签时忽略旧读取结果，并显示当前文件的失败原因", async () => {
+    const data = makeData()
+    const pending = createDeferred<string>()
+    const originalRead = hoisted.readFile.getMockImplementation()!
+    const timelinePath = `${PROJECT.path}/wiki/memory/timeline.md`
+    data.files.push({ key: "timeline", title: "timeline", path: timelinePath, sections: [] })
+    hoisted.loadMemoryCenterData.mockResolvedValue(data)
+    hoisted.readFile.mockImplementation((path: string) =>
+      path === data.files[0].path ? pending.promise
+        : path === timelinePath ? Promise.reject(new Error("时间线文件暂时不可读"))
+          : originalRead(path),
+    )
+    await render()
+    try {
+      await clickTab("人物状态")
+      await clickTab("时间线")
+      expect(host.textContent).toContain("时间线文件暂时不可读")
+      await act(async () => pending.resolve("# 旧的人物状态"))
+      expect(host.textContent).not.toContain("旧的人物状态")
+      expect(host.textContent).toContain("时间线文件暂时不可读")
+    } finally {
+      pending.resolve("")
+    }
   })
 
   it("查看和编辑章节快照时隐藏图谱栏，保存其他记忆时保留原始关系数据", async () => {

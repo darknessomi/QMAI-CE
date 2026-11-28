@@ -4,9 +4,8 @@
  * Each scenario materializes a wiki dir + a query string, then asserts
  * the ranked result list from searchWiki.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest"
+import { describe, it, expect, afterAll, beforeAll, beforeEach, afterEach, vi } from "vitest"
 import path from "node:path"
-import fs from "node:fs/promises"
 import { realFs, createTempProject } from "@/test-helpers/fs-temp"
 import { materializeScenario, copyDir } from "@/test-helpers/scenarios/materialize"
 import { searchScenarios } from "@/test-helpers/scenarios/search-scenarios"
@@ -17,19 +16,17 @@ vi.mock("@/commands/fs", () => realFs)
 import { searchWiki } from "./search"
 import { useWikiStore } from "@/stores/wiki-store"
 
-const FIXTURES_ROOT = path.join(
-  process.cwd(),
-  "tests",
-  "fixtures",
-  "scenarios-search",
-)
+let fixtures: Awaited<ReturnType<typeof createTempProject>>
 
 beforeAll(async () => {
-  await fs.rm(FIXTURES_ROOT, { recursive: true, force: true })
-  await fs.mkdir(FIXTURES_ROOT, { recursive: true })
-  for (const s of searchScenarios) {
-    await materializeScenario(s, FIXTURES_ROOT)
+  fixtures = await createTempProject("search-scenarios-fixtures")
+  for (const scenario of searchScenarios) {
+    await materializeScenario(scenario, fixtures.path)
   }
+})
+
+afterAll(async () => {
+  await fixtures?.cleanup()
 })
 
 beforeEach(() => {
@@ -45,7 +42,7 @@ async function setup(scenario: SearchScenario): Promise<Ctx> {
   const tmp = await createTempProject(
     `search-${scenario.name.replace(/\//g, "-")}`,
   )
-  const initialWikiDir = path.join(FIXTURES_ROOT, scenario.name, "initial-wiki")
+  const initialWikiDir = path.join(fixtures.path, scenario.name, "initial-wiki")
   await copyDir(initialWikiDir, tmp.path)
   return { tmp }
 }

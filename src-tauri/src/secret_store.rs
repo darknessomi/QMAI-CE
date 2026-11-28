@@ -208,3 +208,95 @@ pub fn state_secret_decrypt(payload: String) -> Result<Option<String>, String> {
         .map(Some)
         .map_err(|_| "解密内容不是合法文本。".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::test;
+    use tauri::utils::config::AppDirectoriesOverride;
+
+    #[test]
+    fn credential_commands_keep_model_and_jev_configuration_independent() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut context = test::mock_context(test::noop_assets());
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(fixture.path().to_path_buf()));
+        let application = test::mock_builder().build(context).unwrap();
+        let app = application.handle();
+        let directory = fixture.path().join("secrets");
+        let models = directory.join("model-configs.bin");
+        let sample = r#"{"provider":"fixture-model","label":"虚构设置"}"#.to_owned();
+        let judge = r#"{"endpoint":"https://judge.fixture.invalid","model":"fixture-judge"}"#.to_owned();
+
+        assert_eq!(model_configs_load(app.clone()).unwrap(), None);
+        assert_eq!(jev_config_load(app.clone()).unwrap(), None);
+        model_configs_save(app.clone(), sample.clone()).unwrap();
+        assert!(models.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&models).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let stored = fs::read(&models).unwrap();
+        let invalid = "x".repeat(MAX_MODEL_CONFIGS_BYTES + 1);
+        assert!(model_configs_save(app.clone(), invalid).unwrap_err().contains("内容过大"));
+        assert_eq!(fs::read(&models).unwrap(), stored);
+        assert_eq!(model_configs_load(app.clone()).unwrap(), Some(sample));
+
+        jev_config_save(app.clone(), judge.clone()).unwrap();
+        assert_eq!(jev_config_load(app.clone()).unwrap(), Some(judge.clone()));
+        assert_eq!(fs::read(&models).unwrap(), stored);
+        #[cfg(not(windows))]
+        {
+            fs::write(&models, [0xff, 0x80]).unwrap();
+            assert!(model_configs_load(app.clone()).unwrap_err().contains("不是合法文本"));
+        }
+        model_configs_clear(app.clone()).unwrap();
+        model_configs_clear(app.clone()).unwrap();
+        assert_eq!(model_configs_load(app.clone()).unwrap(), None);
+        assert_eq!(jev_config_load(app.clone()).unwrap(), Some(judge));
+
+        fs::create_dir(&models).unwrap();
+        assert!(model_configs_clear(app.clone()).unwrap_err().contains("删除本地模型配置失败"));
+        assert!(model_configs_save(app.clone(), "{}".into()).unwrap_err().contains("保存密钥失败"));
+        assert!(models.is_dir());
+    }
+
+    #[test]
+    fn state_secret_round_trips_valid_text_and_rejects_invalid_inputs() {
+        let fixture = r#"{"provider":"fixture","description":"城门测试"}"#.to_owned();
+        let envelope = state_secret_encrypt(fixture.clone()).unwrap();
+        assert_ne!(envelope, fixture);
+        assert_eq!(state_secret_decrypt(envelope).unwrap(), Some(fixture));
+        assert_eq!(state_secret_decrypt("无效 base64".into()).unwrap(), None);
+        let error = state_secret_encrypt("中".repeat(MAX_STATE_SECRET_BYTES / 3 + 1)).unwrap_err();
+        assert!(error.contains("内容过长"));
+    }
+
+    #[test]
+    fn jev_config_rejects_oversized_writes_and_reports_missing_or_corrupt_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("fixture-jev");
+        assert_eq!(read_jev_config(&directory).unwrap(), None);
+        let value = r#"{"endpoint":"https://fixture.example.test","model":"test-model"}"#;
+        write_jev_config(&directory, value).unwrap();
+
+        let error =
+            write_jev_config(&directory, &"x".repeat(MAX_STATE_SECRET_BYTES + 1)).unwrap_err();
+        assert!(error.contains("内容过大"));
+        assert_eq!(read_jev_config(&directory).unwrap().as_deref(), Some(value));
+
+        let backup = temp.path().join("fixture-key-copy");
+        fs::rename(directory.join("key.bin"), &backup).unwrap();
+        assert!(read_jev_config(&directory)
+            .unwrap_err()
+            .contains("找不到 JEV 配置的本机密钥"));
+        fs::rename(backup, directory.join("key.bin")).unwrap();
+        fs::write(directory.join("config.enc"), "无效数据").unwrap();
+        assert!(read_jev_config(&directory)
+            .unwrap_err()
+            .contains("JEV 配置无法解密"));
+        write_jev_config(&directory, value).unwrap();
+        assert_eq!(read_jev_config(&directory).unwrap().as_deref(), Some(value));
+    }
+}

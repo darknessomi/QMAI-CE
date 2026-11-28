@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ReaderWindow } from "./reader-window"
 import type { ReaderWindowPayload } from "@/lib/reader-window"
-import type { ReaderWindowAppearance } from "@/lib/reader-window-appearance"
+import { READER_WINDOW_APPEARANCE_EVENT, type ReaderWindowAppearance } from "@/lib/reader-window-appearance"
+import type { ReaderConflict, ReaderSaveState } from "@/hooks/use-reader-document"
 
 /**
  * 独立窗口的**结构契约**：皮肤与正文排版必须真的落在 DOM 上。
@@ -21,32 +22,67 @@ import type { ReaderWindowAppearance } from "@/lib/reader-window-appearance"
 
 const docState = vi.hoisted(() => ({
   status: "ready" as "loading" | "ready" | "error",
+  loadError: "",
   html: null as string | null,
   markdown: "# 第1章 起点\n\n正文第一段。",
+  pending: false,
+  saveState: "saved" as ReaderSaveState,
+  saveError: "",
+  notice: "",
+  conflict: null as ReaderConflict | null,
+  reload: vi.fn(),
+  flush: vi.fn(),
+  keepMine: vi.fn(),
+  loadDisk: vi.fn(),
+}))
+const desktop = vi.hoisted(() => ({
+  enabled: false,
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  stopAppearance: vi.fn(),
+  close: vi.fn(),
+  stopClose: vi.fn(),
+  destroy: vi.fn(),
+  migration: vi.fn(),
+  stopMigration: vi.fn(),
 }))
 
 vi.mock("@/hooks/use-reader-document", () => ({
   useReaderDocument: () => ({
     status: docState.status,
-    loadError: "",
+    loadError: docState.loadError,
     liveMarkdown: docState.markdown,
     html: docState.html,
     heading: "第1章 起点",
     editorEpoch: 0,
-    dirty: false,
-    saveState: "saved" as const,
-    saveError: "",
-    notice: "",
-    conflict: null,
-    reload: vi.fn(),
+    dirty: docState.pending,
+    saveState: docState.saveState,
+    saveError: docState.saveError,
+    notice: docState.notice,
+    conflict: docState.conflict,
+    reload: docState.reload,
     handleMarkdownChange: vi.fn(),
-    flushNow: vi.fn(async () => true),
+    flushNow: docState.flush,
     saveHtmlNow: vi.fn(async () => true),
-    resolveConflictKeepMine: vi.fn(),
-    resolveConflictLoadDisk: vi.fn(),
-    hasPendingChanges: () => false,
+    resolveConflictKeepMine: docState.keepMine,
+    resolveConflictLoadDisk: docState.loadDisk,
+    hasPendingChanges: () => docState.pending,
   }),
 }))
+vi.mock("@/lib/platform", async (original) => ({
+  ...await original<typeof import("@/lib/platform")>(),
+  isTauri: () => desktop.enabled,
+}))
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...await original<typeof import("@tauri-apps/api/event")>(), listen: desktop.listen,
+}))
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ onCloseRequested: desktop.close, destroy: desktop.destroy }),
+}))
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), invoke: desktop.invoke,
+}))
+vi.mock("@/lib/migration-reader-flush", () => ({ registerMigrationReaderFlush: desktop.migration }))
 
 vi.mock("@/components/editor/wiki-editor", () => ({
   WikiEditor: (props: { immersiveWriting?: boolean }) => (
@@ -93,7 +129,22 @@ describe("独立窗口跟随外观与格式设置", () => {
     ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
       true
     docState.status = "ready"
+    docState.loadError = ""
     docState.html = null
+    docState.pending = false
+    docState.saveState = "saved"
+    docState.saveError = ""
+    docState.conflict = null
+    docState.notice = ""
+    for (const mock of [docState.reload, docState.flush, docState.keepMine, docState.loadDisk]) mock.mockReset()
+    docState.flush.mockResolvedValue(true)
+    desktop.enabled = false
+    for (const value of Object.values(desktop)) if (typeof value === "function") value.mockReset()
+    desktop.listen.mockResolvedValue(desktop.stopAppearance)
+    desktop.close.mockResolvedValue(desktop.stopClose)
+    desktop.migration.mockResolvedValue(desktop.stopMigration)
+    desktop.invoke.mockResolvedValue(null)
+    desktop.destroy.mockResolvedValue(undefined)
     // 皮肤默认值来自 localStorage，清干净才能断言"兜底是青瓷"
     localStorage.clear()
     host = document.createElement("div")
@@ -112,6 +163,14 @@ describe("独立窗口跟随外观与格式设置", () => {
 
   function render(payload: ReaderWindowPayload) {
     act(() => root.render(<ReaderWindow payload={payload} />))
+  }
+
+  function button(label: string) {
+    const element = [...host.querySelectorAll("button")].find(item => (
+      item.getAttribute("aria-label") === label || item.textContent?.trim() === label
+    ))
+    if (!element) throw new Error(`找不到「${label}」按钮`)
+    return element
   }
 
   it("皮肤落到 data-ui-test-skin（ui-test.css 整套令牌都挂在这个属性上）", () => {
@@ -211,5 +270,95 @@ describe("独立窗口跟随外观与格式设置", () => {
     expect(host.querySelector('[data-testid="outline-dual"]')).toBeNull()
     const editor = host.querySelector('[data-testid="wiki-editor"]')
     expect(editor?.closest(".ui-test-editor-body")).not.toBeNull()
+  })
+
+  it("快捷键和窗口失焦触发保存，刷新时先保存再读盘", async () => {
+    docState.pending = true
+    docState.saveState = "idle"
+    render(payloadOf())
+    expect(host.textContent).toContain("未保存")
+    expect(button("保存").disabled).toBe(false)
+    const shortcut = new KeyboardEvent("keydown", { key: "S", metaKey: true, cancelable: true })
+    await act(async () => window.dispatchEvent(shortcut))
+    expect(shortcut.defaultPrevented).toBe(true)
+    await act(async () => window.dispatchEvent(new Event("blur")))
+    expect(docState.flush).toHaveBeenCalledTimes(2)
+
+    docState.flush.mockResolvedValueOnce(false)
+    await act(async () => button("刷新").click())
+    expect(docState.reload).not.toHaveBeenCalled()
+    await act(async () => button("刷新").click())
+    expect(docState.reload).toHaveBeenCalledOnce()
+    expect(docState.flush.mock.invocationCallOrder.at(-1)!).toBeLessThan(docState.reload.mock.invocationCallOrder[0])
+    docState.pending = false
+    render(payloadOf())
+    await act(async () => window.dispatchEvent(new Event("blur")))
+    expect(docState.flush).toHaveBeenCalledTimes(4)
+    expect(button("保存").disabled).toBe(true)
+  })
+
+  it("保存冲突时让作者选择版本，磁盘保存失败和加载失败分别提供重试", async () => {
+    docState.pending = true
+    docState.saveState = "conflict"
+    docState.conflict = { kind: "markdown", diskContent: "磁盘原稿" }
+    render(payloadOf())
+    expect(host.textContent).toContain("已暂停自动保存")
+    await act(async () => button("载入磁盘版本").click())
+    await act(async () => button("用我的覆盖").click())
+    expect(docState.loadDisk).toHaveBeenCalledOnce()
+    expect(docState.keepMine).toHaveBeenCalledOnce()
+
+    docState.conflict = null
+    docState.saveState = "failed"
+    docState.saveError = "磁盘只读"
+    render(payloadOf())
+    expect(host.textContent).toContain("保存失败：磁盘只读")
+    await act(async () => button("重试").click())
+    expect(docState.flush).toHaveBeenCalledOnce()
+
+    docState.pending = false
+    docState.saveState = "idle"
+    docState.status = "loading"
+    render(payloadOf())
+    expect(host.textContent).toContain("正在读取")
+    docState.status = "error"
+    docState.loadError = "章节路径已移动"
+    render(payloadOf())
+    expect(host.textContent).toContain("章节路径已移动")
+    await act(async () => button("重试").click())
+    expect(docState.reload).toHaveBeenCalledOnce()
+  })
+
+  it("桌面窗口接收外观更新，写盘失败或正在迁移时拦截关窗", async () => {
+    desktop.enabled = true
+    await act(async () => root.render(<ReaderWindow payload={payloadOf()} />))
+    await expect.poll(() => desktop.close.mock.calls.length).toBe(1)
+    await expect.poll(() => desktop.listen.mock.calls.length).toBe(1)
+    const onClose = desktop.close.mock.calls[0][0] as (event: { preventDefault: () => void }) => Promise<void>
+    const onAppearance = desktop.listen.mock.calls.find(([channel]) => channel === READER_WINDOW_APPEARANCE_EVENT)?.[1]
+    await act(async () => onAppearance({ payload: { ...APPEARANCE, skin: "dark", bodyFontPx: 26 } }))
+    expect(host.querySelector(".ui-test-root")?.getAttribute("data-skin")).toBe("dark")
+    expect(document.documentElement.style.getPropertyValue("--qmai-body-font-px")).toBe("26px")
+
+    const preventDefault = vi.fn()
+    await onClose({ preventDefault })
+    expect(preventDefault).not.toHaveBeenCalled()
+    docState.pending = true
+    docState.flush.mockResolvedValueOnce(false)
+    await onClose({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(desktop.destroy).not.toHaveBeenCalled()
+    desktop.invoke.mockResolvedValueOnce({ phase: "running" })
+    docState.flush.mockImplementation(async () => {
+      docState.pending = false
+      return true
+    })
+    await onClose({ preventDefault })
+    expect(desktop.invoke).toHaveBeenCalledWith("novel_migration_status")
+    expect(desktop.destroy).not.toHaveBeenCalled()
+    docState.pending = true
+    await onClose({ preventDefault })
+    expect(desktop.destroy).toHaveBeenCalledOnce()
+    expect(preventDefault).toHaveBeenCalledTimes(3)
   })
 })

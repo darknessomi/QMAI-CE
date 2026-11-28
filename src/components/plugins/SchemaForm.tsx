@@ -38,6 +38,7 @@ export interface SchemaFormProps {
    * 强迫每个调用方都提供反而增加负担。
    */
   loadFieldOptions?: (field: FormField) => Promise<Array<{ value: string; label: string }>>
+  onFieldOptionsChange?: (key: string, options: Array<{ value: string; label: string }>) => void
 }
 
 /** 输入框 id 与 `<label htmlFor>` 的唯一关联点：用字段 key 而不是随机 id，测试也好写。 */
@@ -231,6 +232,7 @@ export function SchemaForm({
   disabled = false,
   passwordKeys,
   loadFieldOptions,
+  onFieldOptionsChange,
 }: SchemaFormProps) {
   const fields = form?.fields ?? []
 
@@ -253,11 +255,16 @@ export function SchemaForm({
     if (pending.length === 0) return
 
     for (const field of pending) {
+      const initialOptions = field.options ?? []
       setLoadingOptions((prev) => ({ ...prev, [field.key]: true }))
+      setDynamicOptions((prev) => ({ ...prev, [field.key]: initialOptions }))
+      setOptionErrors((prev) => ({ ...prev, [field.key]: "" }))
+      onFieldOptionsChange?.(field.key, initialOptions)
       void loadFieldOptions(field)
         .then((options) => {
           if (cancelled) return
           setDynamicOptions((prev) => ({ ...prev, [field.key]: options }))
+          onFieldOptionsChange?.(field.key, options)
         })
         .catch((cause: unknown) => {
           if (cancelled) return
@@ -276,7 +283,7 @@ export function SchemaForm({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, loadFieldOptions])
+  }, [form, loadFieldOptions, onFieldOptionsChange])
   if (fields.length === 0) return null
 
   const update = (key: string, value: unknown) => {

@@ -76,6 +76,10 @@ fn log_file() -> PathBuf {
     static CACHE: OnceLock<PathBuf> = OnceLock::new();
     CACHE
         .get_or_init(|| {
+            #[cfg(test)]
+            if let Some(dir) = std::env::var_os("QMAI_TEST_READER_DIRECTORY") {
+                return PathBuf::from(dir).join("window-debug.log");
+            }
             let base = if cfg!(windows) {
                 std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
             } else if cfg!(target_os = "macos") {
@@ -215,7 +219,7 @@ pub async fn reader_window_ready() -> Result<(), String> {
 /// 接着 GPU 进程反复崩溃 → `FATAL: GPU process isn't usable. Goodbye.` →
 /// 浏览器进程自杀 → 窗口停在 about:blank / 一片白，且**永不恢复**（实测）。
 /// 每进程一个目录之后，这种跨进程抢锁在物理上不可能发生。
-fn reader_data_dir(app: &AppHandle) -> Option<PathBuf> {
+fn reader_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     let base = match app.path().app_local_data_dir() {
         Ok(base) => base,
         Err(err) => {
@@ -328,7 +332,7 @@ const READER_BROWSER_ARGS: &str = concat!(
 /// browserExtensionsEnabled）完全相同，否则第二个 webview 建不出来
 /// （`ERROR_INVALID_STATE 0x8007139F`），表现就是窗口闪一下消失。
 /// 所以这里直接读配置，而不是手抄一份常量。
-fn main_window_browser_args(app: &AppHandle) -> Option<String> {
+fn main_window_browser_args<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<String> {
     app.config()
         .app
         .windows
@@ -387,8 +391,8 @@ fn reader_selftest_url() -> Option<tauri::Url> {
 }
 
 /// 真正建窗的那段逻辑，命令与自检共用。
-fn build_reader_window(
-    app: &AppHandle,
+fn build_reader_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     label: &str,
     title: &str,
     payload: &Value,
@@ -486,7 +490,12 @@ fn build_reader_window(
 /// - +4s：还在 `about:blank` ⇒ webview 建出来了但**导航从没发起**，手动补一次。
 /// - +10s：仍没收到前端 ready ⇒ 销毁 + 清 profile + 重建一次。
 /// - +16s：还不行就放弃（日志里留痕迹，不再无限重试）。
-fn watch_reader_window(app: AppHandle, label: String, title: String, payload: Value) {
+fn watch_reader_window<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    label: String,
+    title: String,
+    payload: Value,
+) {
     tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(Duration::from_secs(4));
         if !is_pending(&label) {
@@ -559,8 +568,8 @@ fn is_pending(label: &str) -> bool {
 ///
 /// label 由文档路径哈希而来，同一份文档重复右键只会聚焦，不会长出一排窗。
 #[tauri::command]
-pub async fn open_reader_window(
-    app: AppHandle,
+pub async fn open_reader_window<R: tauri::Runtime>(
+    app: AppHandle<R>,
     label: String,
     title: String,
     payload: Value,
@@ -635,4 +644,132 @@ pub fn maybe_run_selftest(app: &AppHandle) {
             None => log_line(&format!("selftest probe label={label} window missing")),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::test;
+    use tauri::utils::config::AppDirectoriesOverride;
+
+    #[tokio::test]
+    async fn reader_window_reuses_document_label_and_records_frontend_readiness() {
+        let Some(directory) = std::env::var_os("QMAI_TEST_READER_DIRECTORY") else {
+            let fixture = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::reader_window::tests::reader_window_reuses_document_label_and_records_frontend_readiness",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("QMAI_TEST_READER_DIRECTORY", fixture.path())
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
+                .current_dir(fixture.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let directory = PathBuf::from(directory);
+        let log = directory.join("window-debug.log");
+        std::fs::write(&log, vec![b'x'; LOG_MAX_BYTES as usize + 1]).unwrap();
+        let old_profile = directory.join("reader-webview-old");
+        std::fs::create_dir(&old_profile).unwrap();
+        let own_profile = directory.join(format!("reader-webview-{}", std::process::id()));
+        std::fs::create_dir(&own_profile).unwrap();
+        let profile_file = own_profile.join("active");
+        std::fs::write(&profile_file, "current profile").unwrap();
+        let keep = directory.join("other-data");
+        std::fs::create_dir(&keep).unwrap();
+        init_diagnostics();
+        init_diagnostics();
+        log::warn!(target: "reader-test", "logging works");
+        log::info!(target: "reader-test", "info is filtered");
+
+        let mut context = test::mock_context(test::noop_assets());
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(directory));
+        let app = test::mock_builder().build(context).unwrap();
+        let app = app.handle();
+        let payload = serde_json::json!({"kind": "chapter", "path": "chapter.md"});
+        open_reader_window(app.clone(), "reader-doc".into(), "第一章".into(), payload.clone())
+            .await
+            .unwrap();
+        assert!(app.get_webview_window("reader-doc").is_some());
+        assert!(!old_profile.exists());
+        assert!(profile_file.is_file());
+        assert!(keep.is_dir());
+
+        open_reader_window(app.clone(), "reader-doc".into(), "第一章".into(), payload)
+            .await
+            .unwrap();
+        assert_eq!(app.webview_windows().len(), 1);
+        reader_window_log("reader module loaded".into()).await.unwrap();
+        reader_window_ready().await.unwrap();
+        reader_window_ready().await.unwrap();
+        let records = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(records.matches("=== app start ===").count(), 1);
+        assert!(records.contains("log WARN reader-test: logging works"));
+        assert!(!records.contains("info is filtered"));
+        assert_eq!(records.matches("build() returned ok label=reader-doc").count(), 1);
+        assert!(records.contains("reuse existing label=reader-doc"));
+        assert!(records.contains("[frontend] reader module loaded"));
+        assert_eq!(records.matches("reader window ready (first in this process)").count(), 1);
+        assert_eq!(records.matches("[frontend] reader window ready").count(), 2);
+
+        let stalled = "reader-stalled";
+        open_reader_window(app.clone(), stalled.into(), "第二章".into(), serde_json::json!({"path": "next.md"}))
+            .await
+            .unwrap();
+        let window = app.get_webview_window(stalled).unwrap();
+        window.navigate("about:blank".parse().unwrap()).unwrap();
+        tokio::time::timeout(Duration::from_secs(7), async {
+            while window.url().unwrap().as_str() == "about:blank" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("reader watchdog should retry navigation");
+        assert_eq!(window.url().unwrap().as_str(), APP_ROOT_URL);
+        reader_window_ready().await.unwrap();
+        let records = std::fs::read_to_string(&log).unwrap();
+        assert!(records.contains("watchdog: reader-stalled navigating manually"));
+        assert!(!records.contains("reader-stalled never became ready"));
+
+        let unresponsive = "reader-unresponsive";
+        open_reader_window(
+            app.clone(),
+            unresponsive.into(),
+            "第三章".into(),
+            serde_json::json!({"path": "last.md"}),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let records = std::fs::read_to_string(&log).unwrap();
+                if records.contains("watchdog rebuild failed label=reader-unresponsive")
+                    || records.matches("build() returned ok label=reader-unresponsive").count() >= 2
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("reader watchdog should attempt one rebuild");
+        let records = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(records.matches("reader-unresponsive never became ready, rebuilding once").count(), 1);
+        assert!(records.contains("reader profile wiped"));
+        assert!(!profile_file.exists());
+        assert!(own_profile.is_dir());
+        assert!(keep.is_dir());
+        reader_window_ready().await.unwrap();
+    }
 }

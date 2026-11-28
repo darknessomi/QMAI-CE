@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const readFileMock = vi.hoisted(() => vi.fn())
+const listDirectoryMock = vi.hoisted(() => vi.fn())
 const writeFileAtomicMock = vi.hoisted(() => vi.fn())
 const joinMock = vi.hoisted(() => vi.fn(async (...parts: string[]) => parts.join("/")))
 
 vi.mock("@/commands/fs", () => ({
   readFile: readFileMock,
+  listDirectory: listDirectoryMock,
   writeFileAtomic: writeFileAtomicMock,
 }))
 
@@ -15,18 +17,115 @@ vi.mock("@tauri-apps/api/path", () => ({
 
 import {
   createBlankWritingSkill,
+  createSkillCategory,
+  deleteSkillCategory,
   deleteWritingSkill,
+  exportSkillToJson,
+  importSkillFromJson,
+  importWritingSkill,
+  loadAllLinkedSkillsContent,
+  loadLinkedSkillContent,
   loadUserSkillConfig,
+  moveSkillToCategory,
   normalizeUserSkillConfig,
   ensureBuiltinSkills,
   resolveEnabledWritingSkills,
+  renameSkillCategory,
+  reorderSkillCategories,
   saveUserSkillConfig,
   setWritingSkillEnabled,
+  touchSkillUsage,
   updateWritingSkill,
   USER_SKILL_CONFIG_FILE,
 } from "./user-skill-store"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
 import { DEFAULT_BUILTIN_WRITING_SKILLS } from "./skill-seed"
+
+describe("写作技能导入、分类和链接", () => {
+  beforeEach(() => {
+    readFileMock.mockReset()
+    listDirectoryMock.mockReset()
+  })
+
+  it("空白导入不占用列表，导出再导入保留配置且生成独立副本", () => {
+    const empty = normalizeUserSkillConfig(null)
+    expect(importWritingSkill(empty, { name: " ", content: "草稿" }, 10)).toBe(empty)
+    expect(importWritingSkill(empty, { name: "场景节奏", content: " " }, 10)).toBe(empty)
+    const imported = importWritingSkill(empty, {
+      name: " 场景节奏 ", content: "  每场只推进一个冲突  ", description: " 短篇使用 ",
+    }, 10)
+    const skill = imported.skills[0]
+    expect(imported.selectedSkillId).toBe("skill:10")
+    expect(skill).toMatchObject({ name: "场景节奏", content: "每场只推进一个冲突", description: "短篇使用" })
+    const updated = touchSkillUsage(imported, skill.id, 20)
+    expect(updated.skills[0].updatedAt).toBe(20)
+    expect(touchSkillUsage(updated, "missing", 30)).toBe(updated)
+
+    const backup = exportSkillToJson(skill)
+    const restored = importSkillFromJson(backup)
+    expect(restored).toMatchObject({
+      name: "场景节奏", content: "每场只推进一个冲突", description: "短篇使用",
+      source: "uploaded", kind: skill.kind, stages: skill.stages, modes: skill.modes,
+    })
+    expect(restored?.id).not.toBe(skill.id)
+    for (const invalid of ["{", "null", "42", '{"name":"","content":"正文"}', '{"name":"技能","content":" "}']) {
+      expect(importSkillFromJson(invalid)).toBeNull()
+    }
+  })
+
+  it("分类可改名、排序和迁移，删除分类时技能回到未分类", () => {
+    const imported = importWritingSkill(normalizeUserSkillConfig(null), { name: "写作规则", content: "保留事件因果" }, 1)
+    const withFirst = createSkillCategory(imported, " 草稿 ", 2)
+    const withBoth = createSkillCategory(withFirst, "审稿", 3)
+    expect(createSkillCategory(withBoth, " ", 4)).toBe(withBoth)
+    expect(renameSkillCategory(withBoth, "cat:2", " ", 4)).toBe(withBoth)
+    const renamed = renameSkillCategory(withBoth, "cat:2", " 正文 ", 4)
+    const sorted = reorderSkillCategories(renamed, 1, 0)
+    expect(sorted.categories).toEqual([
+      { id: "cat:3", name: "审稿", createdAt: 3, updatedAt: 3 },
+      { id: "cat:2", name: "正文", createdAt: 2, updatedAt: 4 },
+    ])
+    const moved = moveSkillToCategory(sorted, "skill:1", "cat:2")
+    expect(moved.skills[0].categoryId).toBe("cat:2")
+    const removed = deleteSkillCategory(moved, "cat:2")
+    expect(removed.categories.map(({ name }) => name)).toEqual(["审稿"])
+    expect(removed.skills[0]).toMatchObject({ id: "skill:1", categoryId: "", content: "保留事件因果" })
+  })
+
+  it("链接目录只附加可读的 Markdown 文档，失效链接返回空正文", async () => {
+    const config = normalizeUserSkillConfig({ skills: [
+      { id: "linked-folder", name: "连贯性", source: "linked", linkedPath: "/skills/continuity" },
+      { id: "linked-file", name: "时态", source: "linked", linkedPath: "/skills/tense.MD" },
+      { id: "linked-missing", name: "已移除", source: "linked", linkedPath: "/skills/missing.txt" },
+      { id: "retained-upload", name: "人称", source: "uploaded", content: "继续使用第一人称" },
+    ] })
+    const content = new Map([
+      ["/skills/continuity/SKILL.md", "# 保持连贯"],
+      ["/skills/continuity/docs/examples.md", "示例：保持地名一致。"],
+      ["/skills/tense.MD", "# 保持时态"],
+    ])
+    readFileMock.mockImplementation(async (path: string) => {
+      if (!content.has(path)) throw new Error("文件不可读")
+      return content.get(path)
+    })
+    listDirectoryMock.mockResolvedValue([
+      { name: "examples.md", is_dir: false },
+      { name: "inaccessible.md", is_dir: false },
+      { name: "data.json", is_dir: false },
+      { name: "folder.md", is_dir: true },
+    ])
+
+    const result = await loadAllLinkedSkillsContent(config)
+    expect(result.skills.map((skill) => skill.content)).toEqual([
+      "# 保持连贯\n---\n# 附加文档\n---\n\n示例：保持地名一致。",
+      "# 保持时态", "", "继续使用第一人称",
+    ])
+    expect(readFileMock).not.toHaveBeenCalledWith("/skills/continuity/docs/data.json")
+    expect(await loadLinkedSkillContent(config.skills[3])).toBe("继续使用第一人称")
+    const unlinked = { ...config, skills: [config.skills[3]] }
+    expect(await loadAllLinkedSkillsContent(unlinked)).toBe(unlinked)
+  })
+})
 
 describe("user-skill-store", () => {
   beforeEach(() => {

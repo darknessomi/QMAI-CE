@@ -1,6 +1,6 @@
 import { UserMessageMeta } from "./user-message-meta";
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Bot,
@@ -1136,12 +1136,11 @@ function MarkdownContent({ content }: { content: string }) {
       >
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
+          urlTransform={(url, key) => key === "href" && url.startsWith("wikilink:") ? url : defaultUrlTransform(url)}
           components={{
             a: ({ href, children }) => {
-              if (href?.startsWith("wikilink:")) {
-                const pageName = href.slice("wikilink:".length);
-                return <WikiLink pageName={pageName}>{children}</WikiLink>;
-              }
+              const pageName = parseWikiLinkTarget(href);
+              if (pageName) return <WikiLink pageName={pageName}>{children}</WikiLink>;
               return (
                 <span
                   className="text-primary underline cursor-default"
@@ -1376,9 +1375,20 @@ function processContent(text: string): string {
     /\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g,
     (_match, pageName: string, displayText?: string) => {
       const display = displayText?.trim() || pageName.trim();
-      return `[${display}](wikilink:${pageName.trim()})`;
+      return `[${display}](wikilink:${encodeURIComponent(pageName.trim())})`;
     },
   );
+}
+
+function parseWikiLinkTarget(href: string | undefined): string | null {
+  if (!href?.startsWith("wikilink:")) return null;
+  try {
+    const target = decodeURIComponent(href.slice("wikilink:".length));
+    if (/[\\:\0]/.test(target) || target.split("/").some((part) => !part || part === "." || part === "..")) return null;
+    return target;
+  } catch {
+    return null;
+  }
 }
 
 function WikiLink({
@@ -1446,7 +1456,7 @@ function WikiLink({
     return (
       <span
         className="inline text-muted-foreground"
-        title={`Page not found: ${pageName}`}
+        title={`未找到资料：${pageName}`}
       >
         {children}
       </span>
@@ -1458,7 +1468,7 @@ function WikiLink({
       type="button"
       onClick={handleClick}
       className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-primary underline decoration-primary/30 hover:bg-primary/10 hover:decoration-primary"
-      title={`Open wiki page: ${pageName}`}
+      title={`打开资料：${pageName}`}
     >
       <FileText className="inline h-3 w-3" />
       {children}

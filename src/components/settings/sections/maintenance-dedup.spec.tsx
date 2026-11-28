@@ -7,12 +7,15 @@ import { useWikiStore } from "@/stores/wiki-store"
 import type { DedupScanCacheEntry } from "@/lib/dedup-scan-cache"
 import type { DedupTask, getMergeProgress } from "@/lib/dedup-queue"
 import { removeMergedDedupGroupFromSession } from "@/lib/dedup-scan-session"
+import type { runDuplicateDetection } from "@/lib/dedup-runner"
+import { createDeferred } from "@/test-helpers/deferred"
 import { MaintenanceSection } from "./maintenance-section"
 
 const mocks = vi.hoisted(() => ({
   load: vi.fn(), missing: vi.fn(), enqueueBatch: vi.fn(), enqueueSingle: vi.fn(),
   queue: [] as DedupTask[], save: vi.fn(), logs: [] as string[],
-  resume: vi.fn(), cancelAll: vi.fn(),
+  resume: vi.fn(), cancelAll: vi.fn(), retry: vi.fn(), cancel: vi.fn(),
+  detect: vi.fn<typeof runDuplicateDetection>(), markDistinct: vi.fn(),
   counts: { merged: 0, skipped: 0, cancelled: 0 }, progress: null as ReturnType<typeof getMergeProgress>,
 }))
 vi.mock("@/lib/dedup-scan-cache", () => ({ loadDedupScanCache: mocks.load, saveDedupScanCache: mocks.save }))
@@ -21,13 +24,17 @@ vi.mock("@/components/chat/chat-model-selector", () => ({
   ChatModelSelector: ({ value, onChange }: { value: string; onChange: (id: string) => void }) =>
     <button onClick={() => onChange("合并乙")}>{value}</button>,
 }))
-vi.mock("@/lib/dedup-runner", () => ({ missingDedupSlugs: mocks.missing }))
+vi.mock("@/lib/dedup-runner", () => ({ missingDedupSlugs: mocks.missing, runDuplicateDetection: mocks.detect }))
+vi.mock("@/lib/dedup-storage", async (original) => ({
+  ...await original<typeof import("@/lib/dedup-storage")>(), addNotDuplicate: mocks.markDistinct,
+}))
 vi.mock("@/lib/dedup-queue", async (original) => ({
   ...await original<typeof import("@/lib/dedup-queue")>(),
   getMergeCounts: () => mocks.counts, getMergeProgress: () => mocks.progress,
   getQueue: () => mocks.queue, getMergeLogs: () => mocks.logs, ensureQueueActive: async () => {},
   enqueueMergeBatch: mocks.enqueueBatch, enqueueMerge: mocks.enqueueSingle,
   resumePausedMerges: mocks.resume, cancelAllMerges: mocks.cancelAll,
+  retryTask: mocks.retry, cancelTask: mocks.cancel,
 }))
 vi.mock("@/lib/foreshadowing-cleanup-queue", () => ({ ensureForeshadowingCleanupQueueActive: async () => {}, getForeshadowingCleanupQueue: () => [] }))
 vi.mock("@/lib/has-usable-llm", () => ({ hasUsableLlm: () => true }))
@@ -141,6 +148,117 @@ it("维护页载入 1196 组时只挂载本页卡片，默认勾选高置信，�
     await act(async () => root.unmount())
     vi.useRealTimers()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+it("扫描可取消并能重试，扫描结果保留覆盖提示和人工判断", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  vi.spyOn(console, "log").mockImplementation(() => undefined)
+  const project = { id: "dedup-scan-workflow", path: "/dedup-workflow", name: "扫描测试" }
+  useWikiStore.setState(useWikiStore.getInitialState())
+  useWikiStore.setState({ project, providerConfigs: { openai: { enabled: true, model: "检测" } } })
+  mocks.counts = { merged: 0, skipped: 0, cancelled: 0 }
+  mocks.queue.length = 0
+  mocks.load.mockResolvedValue(null)
+  mocks.markDistinct.mockResolvedValue(undefined)
+  const detection = createDeferred<Awaited<ReturnType<typeof runDuplicateDetection>>>()
+  mocks.detect.mockReset()
+    .mockImplementationOnce(async (_path, _config, options) => {
+      options?.onProgress?.("detecting")
+      options?.onLog?.("正在核对城门相关页面")
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(new Error("扫描已取消")), { once: true })
+      })
+    })
+    .mockImplementationOnce(() => detection.promise)
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const click = async (text: string) => {
+    const target = [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === text)
+    if (!target) throw new Error(`缺少扫描按钮：${text}`)
+    await act(async () => target.click())
+  }
+
+  try {
+    await act(async () => root.render(<MaintenanceSection />))
+    await click("开始扫描重复项")
+    expect(host.textContent).toContain("正在核对城门相关页面")
+    expect(mocks.detect.mock.calls[0][0]).toBe(project.path)
+    await click("取消扫描")
+    expect(mocks.detect.mock.calls[0][2]?.signal?.aborted).toBe(true)
+    expect(host.textContent).toContain("扫描已取消")
+
+    await click("开始扫描重复项")
+    const group = { slugs: ["西门", "西侧城门"], reason: "名称相近", confidence: "high" } as const
+    await act(async () => detection.resolve({
+      groups: [{ ...group, slugs: [...group.slugs] }], scannedPageCount: 4,
+      coverage: "有 1 页无法读取", manualReview: ["东门和南门需核对原文"],
+    }))
+    expect(host.textContent).toContain("有 1 页无法读取")
+    expect(host.textContent).toContain("东门和南门需核对原文")
+    expect(host.textContent).toContain("名称相近")
+    await click("不是重复")
+    expect(mocks.markDistinct).toHaveBeenCalledExactlyOnceWith(project.path, group.slugs)
+    expect(host.textContent).not.toContain("名称相近")
+    expect(mocks.save).toHaveBeenLastCalledWith(project.path, expect.objectContaining({
+      coverage: "有 1 页无法读取", groups: [expect.objectContaining({ skipped: true })],
+    }))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+it("重开的失败任务保留原因，单项重试和清理分别使用该任务的 ID", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  const project = { id: "dedup-orphan", path: "/dedup-orphan", name: "重开测试" }
+  useWikiStore.setState(useWikiStore.getInitialState())
+  useWikiStore.setState({ project, providerConfigs: { openai: { enabled: true, model: "合并甲" } } })
+  mocks.load.mockResolvedValue(null)
+  mocks.queue = [{
+    id: "old-failure", projectId: project.id,
+    group: { slugs: ["旧城门", "古城门"], confidence: "high", reason: "名称相近" },
+    status: "failed", canonicalSlug: null, retryCount: 3, addedAt: 1, error: "模型输出格式不完整",
+  }]
+  mocks.counts = { merged: 0, skipped: 0, cancelled: 0 }
+  mocks.progress = null
+  mocks.logs = []
+  mocks.retry.mockReset().mockRejectedValueOnce(new Error("当前不能继续"))
+    .mockImplementationOnce(async () => { mocks.queue[0] = { ...mocks.queue[0], status: "pending", error: null } })
+  mocks.cancel.mockReset().mockRejectedValueOnce(new Error("当前不能取消"))
+    .mockImplementationOnce(async () => { mocks.queue = [] })
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const click = async (label: string) => {
+    const target = [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === label)!
+    expect(target, label).toBeDefined()
+    await act(async () => target.click())
+  }
+  try {
+    await act(async () => root.render(<MaintenanceSection />))
+    expect(host.textContent).toContain("旧城门 + 古城门")
+    expect(host.textContent).toContain("模型输出格式不完整")
+    await click("重试")
+    expect(mocks.retry).toHaveBeenCalledExactlyOnceWith("old-failure", "合并甲")
+    expect(host.textContent).toContain("模型输出格式不完整")
+    await click("重试")
+    expect(host.textContent).not.toContain("模型输出格式不完整")
+    expect(host.textContent).toContain("已排队")
+
+    await click("删除")
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith("old-failure")
+    expect(host.textContent).toContain("旧城门 + 古城门")
+    await click("删除")
+    expect(host.textContent).not.toContain("旧城门 + 古城门")
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    mocks.queue = []
     vi.unstubAllGlobals()
   }
 })

@@ -9,8 +9,13 @@ import { realFs } from "@/test-helpers/fs-temp"
 import type { FileNode } from "@/types/wiki"
 import type { SagHit } from "@/lib/sag-search"
 import { ContextHubController } from "@/lib/context-hub/context-hub"
+import * as contextEngine from "@/lib/novel/context-engine"
 import { AgentRunner } from "@/lib/agent/runner"
+import * as postWriteCheck from "@/lib/agent/plugins/post-write-check-ai"
+import { useChatStore } from "@/stores/chat-store"
+import { useDraftReviewStore } from "@/stores/draft-review-store"
 import { useWikiStore } from "@/stores/wiki-store"
+import { createDeferred } from "@/test-helpers/deferred"
 
 vi.mock("@tauri-apps/api/core", async original => ({
   ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
@@ -73,6 +78,97 @@ it.each([true, false])("从实际聊天面板发起%s模式请求，主模型收
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "sag_search")).toHaveLength(1)
   } finally {
     await view.unmount()
+  }
+})
+
+it.each(["上下文中控", "降级上下文"])("正典过长时停止写作并允许修正后重试（%s）", async (where) => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined)
+  const overflow = new contextEngine.SourceCanonOverflowError()
+  const prepare = vi.spyOn(ContextHubController.prototype, "prepare").mockRejectedValueOnce(
+    where === "上下文中控" ? overflow : new Error("模拟上下文中控故障"),
+  )
+  if (where === "降级上下文") vi.spyOn(contextEngine, "contextPackToPrompt").mockImplementationOnce(() => { throw overflow })
+  const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_config, _registry, _messages, handlers) => {
+    handlers.onText("修正后的正文")
+    handlers.onDone()
+    return { finalText: "修正后的正文", toolCalls: [], roundsUsed: 1 }
+  })
+  const id = "canon-overflow"
+  const view = await renderChatPanel({ activeConversationId: id, aiWorkflowMode: "fast" })
+  try {
+    await sendFromPanel(view.container, "续写第 5 章，按原作设定描写渡船。")
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(run).not.toHaveBeenCalled()
+    expect(useChatStore.getState().getActiveMessages().at(-1)).toMatchObject({
+      isAgentRunning: false, content: expect.stringContaining(overflow.message),
+    })
+    expect(useChatStore.getState().runStates[id]).toMatchObject({ status: "failed", error: overflow.message })
+    expect(useChatStore.getState().streamingContents[id]).toBeUndefined()
+
+    const retry = [...view.container.querySelectorAll("button")].find(button => button.textContent?.trim() === "重试")!
+    expect(retry).toBeDefined()
+    await act(async () => {
+      retry.click()
+      await expect.poll(() => useChatStore.getState().getActiveMessages().at(-1)?.content).toBe("修正后的正文")
+    })
+    expect(run).toHaveBeenCalledOnce()
+    expect(useChatStore.getState().runStates[id]?.status).toBe("idle")
+  } finally {
+    await view.unmount()
+  }
+})
+
+it("正文完成后，迟到的规则自检写入原会话，草稿校验使用相同正文", async () => {
+  const release = createDeferred()
+  const runCheck = postWriteCheck.runPostWriteCheckAI
+  const check = vi.spyOn(postWriteCheck, "runPostWriteCheckAI").mockImplementation(async (params) => {
+    await release.promise
+    return runCheck(params)
+  })
+  const chapter = [
+    "# 第5章 暮色渡口",
+    "",
+    "潮水漫过系船石，守桥人将最后一根麻绳拴在码头。他望见货船从下游转入支流，便让守卫用铜铃通知两岸的人撤到高地。",
+    "",
+    "船长把湿透的舷梯收上甲板。远处的船灯闪了两次，随后熄灭。守桥人把渡船交给学徒，沿着堤岸去找丢失的运货清单。",
+  ].join("\n")
+  const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_config, _registry, _messages, callbacks) => {
+    callbacks.onText(chapter)
+    callbacks.onDone()
+    return { finalText: chapter, toolCalls: [], roundsUsed: 1 }
+  })
+  const originalConversation = "post-write-source"
+  const otherConversation = "post-write-other"
+  const view = await renderChatPanel({
+    activeConversationId: originalConversation, aiWorkflowMode: "fast",
+    conversations: [originalConversation, otherConversation].map(id => ({
+      id, title: id, createdAt: 100, updatedAt: 100, deAiMode: false,
+    })),
+  })
+  try {
+    await sendFromPanel(view.container, "请完成第 5 章正文，描写暮色中的渡口。")
+    await act(async () => expect.poll(() => run.mock.calls.length).toBe(1))
+    await act(async () => expect.poll(() => useDraftReviewStore.getState().phase.stage).toBe("done"))
+    expect(check).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chapterContent: chapter }))
+    expect(useDraftReviewStore.getState().result?.revisedDraft).toBe(chapter)
+    const assistant = useChatStore.getState().getActiveMessages().at(-1)!
+    expect(assistant.contextTrace).toMatchObject({ status: "done", contextInfo: { resultProtocol: { valid: true } } })
+    await act(async () => useChatStore.getState().setActiveConversation(otherConversation))
+    await act(async () => release.resolve())
+    await act(async () => expect.poll(() => useChatStore.getState().messages.find(message => message.id === assistant.id)?.contextTrace)
+      .toMatchObject({
+        id: assistant.id, status: "done",
+        contextInfo: {
+          resultProtocol: { valid: true },
+          postWriteCheck: { items: expect.arrayContaining([expect.objectContaining({ name: "剧情承接" })]) },
+          postWriteCheckMeta: { source: "rule", fallbackReason: "未配置可用模型" },
+        },
+      }))
+    expect(useChatStore.getState().getActiveMessages()).toEqual([])
+  } finally {
+    release.resolve()
+    await view.unmount()
+    useDraftReviewStore.getState().reset()
   }
 })
 

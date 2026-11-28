@@ -12,9 +12,19 @@ import { saveTheme } from "@/lib/project-store"
 import { UiTestShell } from "./ui-test-shell"
 import { useModelDraftGuard } from "./models/model-draft-guard"
 import { answerModelDraft, deferred } from "./models/model-test-utils"
+import { useGuideStore } from "@/lib/guide/guide-store"
+import { GUIDE_STEPS } from "@/lib/guide/guide-steps"
+import { pickGuideDemoNovel, rememberGuideDemoNovel } from "@/lib/guide/guide-demo-novel"
+import { createTempProject, fileExists, readFileRaw, writeFileRaw } from "@/test-helpers/fs-temp"
 const draftState = vi.hoisted(() => ({ dirty: false, saving: false }))
 const saveDraft = vi.hoisted(() => vi.fn<() => Promise<boolean>>())
-const platformState = vi.hoisted(() => ({ macOS: false }))
+const platformState = vi.hoisted(() => ({ macOS: false, tauri: false }))
+const nativeWindow = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  setDecorations: vi.fn(), setShadow: vi.fn(), isMaximized: vi.fn(), isFullscreen: vi.fn(),
+  onResized: vi.fn<(callback: () => void) => Promise<() => void>>(), unlisten: vi.fn(),
+  minimize: vi.fn(), toggleMaximize: vi.fn(), close: vi.fn(), startResizeDragging: vi.fn(),
+}))
 
 vi.mock("@/components/layout/content-area", () => ({ ContentArea: () => { useModelDraftGuard("shell-model-test", "模型配置", draftState.dirty, draftState.saving, saveDraft); return <div data-testid="business-view">实际功能页面</div> } }))
 vi.mock("@/components/layout/knowledge-tree", () => ({ RawSourcesSection: () => null }))
@@ -25,8 +35,14 @@ vi.mock("@/components/project/create-project-dialog", () => ({ CreateProjectDial
 vi.mock("./ui-test-shelf", () => ({ UiTestShelf: () => <div data-testid="shelf">书架内容</div> }))
 vi.mock("@/lib/project-file-tree-refresh", () => ({ refreshProjectFileTree: vi.fn().mockResolvedValue(undefined) }))
 vi.mock("@/lib/project-store", () => ({ saveTheme: vi.fn().mockResolvedValue(undefined) }))
-vi.mock("@/lib/platform", () => ({ isTauri: () => false, isMacOS: () => platformState.macOS }))
+vi.mock("@/lib/platform", () => ({ isTauri: () => platformState.tauri, isMacOS: () => platformState.macOS }))
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => nativeWindow }))
+vi.mock("@tauri-apps/api/core", async (original) => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: nativeWindow.invoke }))
 vi.mock("@/lib/theme-utils", () => ({ applyTheme: vi.fn() }))
+vi.mock("@/commands/fs", async (original) => ({
+  ...await original<typeof import("@/commands/fs")>(),
+  ...(await import("@/test-helpers/fs-temp")).realFs,
+}))
 
 let host: HTMLDivElement
 let root: Root
@@ -61,6 +77,11 @@ async function render(withProject = true) {
 }
 beforeEach(() => {
   platformState.macOS = false
+  platformState.tauri = false
+  nativeWindow.invoke.mockReset().mockResolvedValue(undefined)
+  nativeWindow.isMaximized.mockReset().mockResolvedValue(false)
+  nativeWindow.isFullscreen.mockReset().mockResolvedValue(false)
+  nativeWindow.onResized.mockReset().mockResolvedValue(nativeWindow.unlisten)
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   Object.defineProperty(window, "innerWidth", { value: 1440, writable: true, configurable: true })
   draftState.dirty = false; draftState.saving = false
@@ -267,6 +288,47 @@ describe("独立UI测试版外壳", () => {
     expect(brand).not.toBeNull()
     expect(actions!.compareDocumentPosition(brand!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(host.querySelectorAll(".ui-test-win-actions")).toHaveLength(1)
+  })
+  it.each([true, false])("连接原生窗体并随最大化状态更新缩放区（macOS：%s）", async (macOS) => {
+    platformState.macOS = macOS
+    platformState.tauri = true
+    await render()
+    await act(async () => expect.poll(() => nativeWindow.onResized.mock.calls.length).toBe(1))
+    if (macOS) {
+      expect(nativeWindow.invoke).toHaveBeenCalledWith("restore_macos_window_frame")
+      expect(nativeWindow.setDecorations).not.toHaveBeenCalled()
+    } else {
+      expect(nativeWindow.setDecorations).toHaveBeenCalledExactlyOnceWith(false)
+      expect(nativeWindow.setShadow).toHaveBeenCalledExactlyOnceWith(false)
+      expect(nativeWindow.invoke).not.toHaveBeenCalled()
+    }
+
+    const resize = nativeWindow.onResized.mock.lastCall![0]
+    const shell = host.querySelector(".ui-test-root")!
+    const corner = host.querySelector('[data-resize-edge="nw"]')!
+    await act(async () => corner.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })))
+    expect(nativeWindow.startResizeDragging).toHaveBeenCalledExactlyOnceWith("NorthWest")
+    await click("最小化")
+    await click("最大化或还原")
+    expect(nativeWindow.minimize).toHaveBeenCalledOnce()
+    expect(nativeWindow.toggleMaximize).toHaveBeenCalledOnce()
+
+    nativeWindow.isMaximized.mockResolvedValueOnce(true)
+    await act(async () => resize())
+    expect(shell.getAttribute("data-window-filled")).toBe("true")
+    expect(host.querySelector("[data-resize-edge]")).toBeNull()
+    nativeWindow.isFullscreen.mockResolvedValueOnce(true)
+    await act(async () => resize())
+    expect(shell.getAttribute("data-window-filled")).toBe("true")
+    await act(async () => resize())
+    expect(shell.hasAttribute("data-window-filled")).toBe(false)
+    expect(host.querySelectorAll("[data-resize-edge]")).toHaveLength(8)
+    await click("关闭窗口")
+    expect(nativeWindow.close).toHaveBeenCalledOnce()
+
+    await act(async () => root.unmount())
+    expect(nativeWindow.unlisten).toHaveBeenCalledOnce()
+    root = createRoot(host)
   })
   it("没有固定活动栏；目录与窗口操作有中文可访问名称", async () => {
     useWikiStore.setState({ activeView: "wiki" })
@@ -546,6 +608,47 @@ describe("独立UI测试版外壳", () => {
     await click("记忆中心")
     expect(useWikiStore.getState().selectedFile).toBe("/QM-BOOK-UI-TEST/sample/wiki/chapters/01.md")
   })
+})
+
+it.each(["新示例书", "已编辑示例书", "其他有正文的小说"])("章节引导载入草稿并保护已有正文（%s）", async (scenario) => {
+  const temporary = await createTempProject("guide-chapter")
+  const before = useGuideStore.getState()
+  const demo = pickGuideDemoNovel(() => 0)
+  const opened = { id: "guide-book", name: scenario === "其他有正文的小说" ? "已有小说" : demo.name, path: temporary.path }
+  const chapterPath = `${temporary.path}/wiki/chapters/第1章-${demo.chapterTitle}.md`
+  const existing = "# 用户编辑过的第一章\n\n请保留作者自己的正文。"
+  const originalPath = `${temporary.path}/wiki/chapters/第1章-原作.md`
+  try {
+    rememberGuideDemoNovel(demo)
+    if (scenario === "已编辑示例书") await writeFileRaw(chapterPath, existing)
+    if (scenario === "其他有正文的小说") await writeFileRaw(originalPath, existing)
+    useWikiStore.setState({
+      project: opened,
+      fileTree: scenario === "其他有正文的小说" ? [{
+        name: "chapters", path: `${temporary.path}/wiki/chapters`, is_dir: true,
+        children: [{ name: "第1章-原作.md", path: originalPath, is_dir: false }],
+      }] : [],
+    })
+    useGuideStore.setState({ status: "running", hydrated: true, stepIndex: GUIDE_STEPS.findIndex(step => step.directive === "load-demo-chapter") })
+    await act(async () => root.render(<UiTestShell project={opened} {...callbacks} />))
+    if (scenario === "其他有正文的小说") {
+      expect(useWikiStore.getState().selectedFile).toBeNull()
+      expect(await fileExists(chapterPath)).toBe(false)
+      expect(await readFileRaw(originalPath)).toBe(existing)
+    } else {
+      await act(async () => expect.poll(() => useWikiStore.getState().selectedFile).toBe(chapterPath))
+      const body = await readFileRaw(chapterPath)
+      if (scenario === "已编辑示例书") expect(body).toBe(existing)
+      else {
+        expect(body).toContain("chapter_status: draft")
+        expect(body).toContain(demo.chapterTitle)
+      }
+      expect(useWikiStore.getState()).toMatchObject({ activeView: "wiki", fileContent: body })
+    }
+  } finally {
+    await act(async () => useGuideStore.setState(before))
+    await temporary.cleanup()
+  }
 })
 
 it("有模型草稿时取消切换主导航，当前页与文件保持不变", async () => {

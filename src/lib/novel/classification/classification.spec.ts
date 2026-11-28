@@ -18,6 +18,7 @@ import {
   upgradeClassificationConfig,
   resolveRouteRule,
   getRouteRule,
+  loadClassificationConfig,
   readProjectClassificationRaw,
 } from "./classification-loader"
 import type { ClassificationConfig, RouteRule } from "./types"
@@ -270,13 +271,10 @@ describe("markdown-serializer", () => {
     expect(writeChapter?.forbidden).toContain("revision")
   })
 
-  it("默认配置往返序列化一致", () => {
+  it.each(["\n", "\r\n"])("默认配置往返序列化时维持各节数据源分类（换行符 %j）", (newline) => {
     const markdown = generateDefaultClassificationMarkdown()
-    const parsed = deserializeClassificationFromMarkdown(markdown)
-
-    expect(parsed).not.toBeNull()
-    expect(parsed?.routes.length).toBe(DEFAULT_CLASSIFICATION_ROUTES.length)
-    expect(parsed?.version).toBe(DEFAULT_CLASSIFICATION_CONFIG.version)
+    const parsed = deserializeClassificationFromMarkdown(markdown.replaceAll("\n", newline))
+    expect(parsed).toEqual(DEFAULT_CLASSIFICATION_CONFIG)
   })
 
   it("空内容返回 null", () => {
@@ -292,6 +290,59 @@ describe("markdown-serializer", () => {
 })
 
 describe("classification-loader", () => {
+  describe("加载项目和分支的路由配置", () => {
+    const projectFile = "C:/novel/classification/classification.md"
+    const featureFile = "C:/novel/classification/classification.rewrite.md"
+    const projectConfig: ClassificationConfig = {
+      version: "1.0.0",
+      routes: [{ intent: "rewrite_chapter", required: ["outline"], optional: ["memory", "timeline"], forbidden: ["graph"] }],
+    }
+    const localConfig = serializeClassificationToMarkdown(projectConfig)
+
+    it("项目缺少配置时选择默认路由，并在读取损坏文件时附带原因", async () => {
+      fsMocks.fileExists.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+      fsMocks.readFile.mockResolvedValueOnce("没有有效路由")
+      const missing = await loadClassificationConfig("C:\\novel", "rewrite")
+      expect(missing).toMatchObject({ source: "default", config: DEFAULT_CLASSIFICATION_CONFIG })
+      expect(missing.fallbackReason).toBeUndefined()
+      const invalid = await loadClassificationConfig("C:\\novel", "rewrite")
+      expect(invalid).toMatchObject({ source: "default", config: DEFAULT_CLASSIFICATION_CONFIG })
+      expect(invalid.fallbackReason).toContain("格式不正确")
+      expect(fsMocks.fileExists.mock.calls).toEqual([[projectFile], [projectFile]])
+    })
+
+    it("分支规则限制可加载的数据源，保留项目配置的必载项", async () => {
+      fsMocks.fileExists.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+      fsMocks.readFile.mockResolvedValueOnce(localConfig).mockResolvedValueOnce(serializeClassificationToMarkdown({
+        routes: [{ intent: "rewrite_chapter", required: [], optional: ["settings", "graph"], forbidden: ["memory"] }],
+      }))
+      const result = await loadClassificationConfig("C:\\novel", "rewrite")
+      expect(result.source).toBe("project_with_feature")
+      expect(result.config.routes).toEqual([
+        { intent: "rewrite_chapter", required: ["outline"], optional: ["timeline", "settings"], forbidden: ["graph", "memory"] },
+      ])
+      expect(fsMocks.readFile.mock.calls).toEqual([[projectFile], [featureFile]])
+    })
+
+    it.each([undefined, "rewrite"])("未启用分支或分支文件缺失时保留项目规则（分支 %s）", async (feature) => {
+      fsMocks.fileExists.mockResolvedValueOnce(true)
+      if (feature) fsMocks.fileExists.mockResolvedValueOnce(false)
+      fsMocks.readFile.mockResolvedValueOnce(localConfig)
+      const result = await loadClassificationConfig("C:/novel", feature)
+      expect(result).toMatchObject({ source: "project", config: projectConfig })
+      expect(result.fallbackReason).toBeUndefined()
+      expect(fsMocks.readFile).toHaveBeenCalledExactlyOnceWith(projectFile)
+    })
+
+    it("分支配置损坏时继续使用项目规则并标明分支文件", async () => {
+      fsMocks.fileExists.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+      fsMocks.readFile.mockResolvedValueOnce(localConfig).mockResolvedValueOnce("无路由")
+      const result = await loadClassificationConfig("C:/novel", "rewrite")
+      expect(result).toMatchObject({ source: "project", config: projectConfig })
+      expect(result.fallbackReason).toContain("classification.rewrite.md 格式不正确")
+    })
+  })
+
   describe("mergeRoutes", () => {
     it("项目级没有的意图，分支级可以新增", () => {
       const projectRoutes: RouteRule[] = [

@@ -2900,7 +2900,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
    * 返回 true 表示这条回复已被分批流程接管，不应再走常规保存解析。
    */
   const advanceChapterOutlineBatches = useCallback(
-    async (conversationId: string, content: string): Promise<boolean> => {
+    async (conversationId: string, content: string, canApply: () => boolean): Promise<boolean> => {
       const batch = extractChapterOutlineBatch(content);
       if (!batch) return false;
 
@@ -2912,12 +2912,13 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       const batches = sameStory ? [...existing, batch] : [batch];
       chapterBatchSessionsRef.current.set(conversationId, batches);
       const merged = mergeChapterBatches(batches.map((item) => item.data));
-      void writeChapterOutlineDraft(project?.path, {
+      await writeChapterOutlineDraft(project?.path, {
         conversationId,
         title: merged.title,
         batches,
         updatedAt: Date.now(),
       });
+      if (!canApply()) return true;
       const next = nextChapterBatchRange(merged);
 
       if (next) {
@@ -2934,6 +2935,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
         ...validateChapterOutlineData(merged).problems,
         ...(await collectVolumeCrossProblems(merged)),
       ];
+      if (!canApply()) return true;
       if (problems.length > 0) {
         const repairKey = outlineRepairAttemptsKey("chapter", conversationId);
         const attempts = outlineRepairAttemptsRef.current.get(repairKey) ?? 0;
@@ -2957,7 +2959,8 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       }
 
       chapterBatchSessionsRef.current.delete(conversationId);
-      void clearChapterOutlineDraft(project?.path);
+      await clearChapterOutlineDraft(project?.path);
+      if (!canApply()) return true;
       // 正文由软件从合并后的数据生成：模型不再重复写一遍 MD（省一半输出 token）
       const md = renderChapterOutlineMarkdown(merged);
       presentOrQueueSaveBatch({
@@ -2990,7 +2993,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       if (filteredOutput.reasoningOnly || !filteredOutput.content) return;
       const safeAssistantContent = filteredOutput.content;
       // 章纲分批：本批只收集数据，全部到齐后由软件合并保存（不在此处落盘）
-      if (await advanceChapterOutlineBatches(conversationId, safeAssistantContent)) return;
+      if (await advanceChapterOutlineBatches(conversationId, safeAssistantContent, canApply)) return;
       // 降级路径：AI 未按分批输出（直接给了整份 chapterOutlineData + outlineSaveRequest）时，
       // 仍走下面的统一校验（章节数与骨架一致、逐章 17 节、卷纲交叉校验），不会静默保存残缺章纲。
       const parsed = parseOutlineSaveRequests(safeAssistantContent);
@@ -4729,6 +4732,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!pendingChapterBatch) return;
     const batch = pendingChapterBatch;
+    if (runStates[batch.conversationId]?.status === "running") return;
     setPendingChapterBatch(null);
     void handleSend(batch.prompt, [], {
       conversationId: batch.conversationId,
@@ -4736,7 +4740,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       userMessageVisibility: "internal",
       userDisplayText: "（系统提示：继续生成下一批章纲）",
     });
-  }, [pendingChapterBatch, handleSend]);
+  }, [pendingChapterBatch, runStates, handleSend]);
 
   // 计划模式统一入口：先把会话推进到要素盘点，再让模型按 outline_plan 协议盘点缺口
   const startOutlinePlanElementCheck = useCallback(
@@ -5570,7 +5574,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
                 ? run.merge
                 : { status: "skipped" as const, summary: "已回退为单 Agent 生成。" },
             resumeablePlan: resumeResult.mode === "single-agent-fallback" && resumeResult.successfulAgents.length > 0
-              ? { plan, completedResults, failedAgentIds: resumeResult.failedAgents }
+              ? { plan, completedResults: resumeResult.completedResults, failedAgentIds: resumeResult.failedAgents }
               : undefined,
           };
         });
@@ -5600,6 +5604,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
           toast.error("续传失败，请稍后重试。");
         }
       } finally {
+        outlineConversationRunRegistry.remove(capturedConvId, controller);
         stopConversationRun(capturedConvId, runId);
         clearStreamingContent(capturedConvId);
       }

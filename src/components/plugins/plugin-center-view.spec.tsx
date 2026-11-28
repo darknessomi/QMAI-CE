@@ -3,12 +3,14 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { PluginSummary } from "@/lib/plugins/types"
+import { createDeferred } from "@/test-helpers/deferred"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const listMock = vi.hoisted(() => vi.fn())
 const installMock = vi.hoisted(() => vi.fn())
 const installLocalMock = vi.hoisted(() => vi.fn())
+const pickDirectoryMock = vi.hoisted(() => vi.fn())
 const enableMock = vi.hoisted(() => vi.fn())
 const disableMock = vi.hoisted(() => vi.fn())
 const uninstallMock = vi.hoisted(() => vi.fn())
@@ -48,6 +50,10 @@ vi.mock("@/lib/plugins/api", () => ({
     disable: disableMock,
     uninstall: uninstallMock,
   },
+}))
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: pickDirectoryMock,
 }))
 
 // toast 在 jsdom 里没有 Provider 时会进待发队列；这里换成 spy，好断言「装完有没有提示」。
@@ -103,6 +109,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ""
+  vi.unstubAllGlobals()
 })
 
 function buttonByText(label: string): HTMLButtonElement | null {
@@ -273,6 +280,83 @@ describe("PluginCenterView：添加入口", () => {
     })
     await flush()
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  })
+
+  it("仓库安装失败时保留地址，重试成功后关闭弹窗并刷新已安装列表", async () => {
+    const pending = createDeferred<PluginSummary>()
+    const plugin = summary({ id: "fixture.reports", name: "航线记录" })
+    const url = "https://github.com/example/fixture-reports"
+    installMock.mockRejectedValueOnce("仓库缺少插件清单").mockReturnValueOnce(pending.promise)
+    await render()
+    const add = host.querySelector<HTMLButtonElement>('[data-plugins-manual="true"]')!
+    await act(async () => add.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    const source = dialog.querySelector<HTMLInputElement>('[aria-label="插件仓库地址"]')!
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(submit.disabled).toBe(true)
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(source, `  ${url}  `)
+      source.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => submit.click())
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("仓库缺少插件清单")
+    expect(source.value).toContain(url)
+    expect(installMock).toHaveBeenCalledWith(url)
+
+    try {
+      listMock.mockResolvedValue([plugin])
+      await act(async () => submit.click())
+      expect(submit.disabled).toBe(true)
+      expect(submit.textContent).toContain("安装中")
+      expect(source.disabled).toBe(true)
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-add-plugin-mode="local"]')!.click())
+      expect(dialog.querySelector('[data-add-plugin-url]')).toBe(source)
+      await act(async () => pending.resolve(plugin))
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(host.textContent).toContain("航线记录")
+      expect(toastSuccessMock).toHaveBeenCalledWith("已安装「航线记录」")
+      expect(installMock).toHaveBeenCalledTimes(2)
+    } finally {
+      pending.resolve(plugin)
+    }
+  })
+
+  it("本地目录选择支持取消和恢复，只有选定目录后才调用本地安装", async () => {
+    const directory = "/fixture/plugins/ferry"
+    const plugin = summary({ id: "fixture.ferry", name: "渡船工具" })
+    pickDirectoryMock.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("选择目录失败"))
+      .mockResolvedValueOnce(directory)
+    installLocalMock.mockResolvedValueOnce(plugin)
+    await render()
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-plugins-manual="true"]')!.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[data-add-plugin-mode="local"]')!.click())
+    const pick = dialog.querySelector<HTMLButtonElement>('[data-add-plugin-pick]')!
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    await act(async () => pick.click())
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("需要在桌面应用里")
+    expect(pickDirectoryMock).not.toHaveBeenCalled()
+
+    vi.stubGlobal("__TAURI_INTERNALS__", {})
+    await act(async () => pick.click())
+    expect(dialog.querySelector('[role="alert"]')).toBeNull()
+    expect(submit.disabled).toBe(true)
+    expect(pickDirectoryMock).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: false }))
+    await act(async () => pick.click())
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("选择目录失败")
+    expect(submit.disabled).toBe(true)
+    await act(async () => pick.click())
+    expect(dialog.querySelector('[data-add-plugin-path]')?.textContent).toBe(directory)
+    expect(dialog.querySelector('[role="alert"]')).toBeNull()
+    expect(submit.disabled).toBe(false)
+    listMock.mockResolvedValue([plugin])
+    await act(async () => submit.click())
+    expect(installLocalMock).toHaveBeenCalledWith(directory)
+    expect(installMock).not.toHaveBeenCalled()
+    expect(host.textContent).toContain("渡船工具")
   })
 })
 

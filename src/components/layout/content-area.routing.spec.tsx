@@ -5,7 +5,8 @@ import { resolve } from "node:path"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { useWikiStore } from "@/stores/wiki-store"
+import { useWikiStore, type WikiState } from "@/stores/wiki-store"
+import { isBuiltinPluginEnabled, setBuiltinPluginEnabled } from "@/lib/plugins/builtin-state"
 
 vi.mock("./writing-workspace", () => ({ WritingWorkspace: () => <div data-testid="stub-writing-workspace" /> }))
 vi.mock("@/components/chat/ai-chat-tab-container", () => ({
@@ -17,6 +18,14 @@ vi.mock("@/components/skill-library/unified-skill-library-view", () => ({
 vi.mock("@/components/skill-library/persona-skill-view", () => ({
   PersonaSkillView: () => <div data-testid="stub-persona-skill-view" />,
 }));
+vi.mock("@/components/settings/settings-view", () => ({ SettingsView: () => <h1>应用设置</h1> }))
+vi.mock("@/components/sources/sources-view", () => ({ SourcesView: () => <h1>大纲工作区</h1> }))
+vi.mock("@/components/lint/lint-view", () => ({ LintView: () => <h1>维基资料检查</h1> }))
+vi.mock("@/components/novel/memory-center-view", () => ({ MemoryCenterView: () => <h1>小说记忆中心</h1> }))
+vi.mock("@/components/search/search-view", () => ({ SearchView: () => <h1>搜索书内素材</h1> }))
+vi.mock("@/components/review/review-center-view", () => ({ ReviewCenterView: () => <h1>小说审查中心</h1> }))
+vi.mock("@/components/settings/sections/maintenance-section", () => ({ MaintenanceSection: () => <h1>应用维护</h1> }))
+vi.mock("@/components/plugins/plugin-center-view", () => ({ PluginCenterView: () => <h1>内置和已安装插件</h1> }))
 
 import { ContentArea } from "./content-area"
 
@@ -33,15 +42,7 @@ function stripComments(source: string): string {
     .replace(/\/\/[^\n]*/g, "")
 }
 
-async function renderWithView(
-  activeView:
-    | "soul" | "bookAnalysis" | "storySimulation"
-    | "writingStyleLibrary"
-    | "writingSkillLibrary"
-    | "personaSkillLibrary"
-    | "skillFavorites"
-    | "skillLibrary",
-) {
+async function renderWithView(activeView: WikiState["activeView"]) {
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -156,5 +157,61 @@ describe("社区版旧视图兼容", () => {
     expect(useWikiStore.getState().activeView).toBe("wiki")
     expect(container.querySelector('[data-testid="stub-writing-workspace"]')).not.toBeNull()
     cleanup(root, container)
+  })
+})
+
+describe("工作区主视图", () => {
+  it.each([
+    ["settings", "应用设置"],
+    ["sources", "大纲工作区"],
+    ["search", "搜索书内素材"],
+    ["reviewCenter", "小说审查中心"],
+    ["maintenance", "应用维护"],
+    ["plugins", "内置和已安装插件"],
+  ] as const)("选择 %s 时挂载指定工作区", async (view, heading) => {
+    const { container, root } = await renderWithView(view)
+    try {
+      await expect.poll(async () => {
+        await act(async () => {})
+        return container.querySelector("h1")?.textContent
+      }).toBe(heading)
+      expect(container.querySelector('[data-testid="stub-ai-chat-tab"]')).toBeNull()
+    } finally {
+      cleanup(root, container)
+    }
+  })
+
+  it("同一个检查入口随小说模式切换记忆中心和资料检查", async () => {
+    const before = useWikiStore.getState().novelMode
+    useWikiStore.setState({ novelMode: true })
+    const { container, root } = await renderWithView("lint")
+    const heading = () => container.querySelector("h1")?.textContent
+    try {
+      await expect.poll(heading).toBe("小说记忆中心")
+      await act(async () => useWikiStore.getState().setNovelMode(false))
+      await expect.poll(heading).toBe("维基资料检查")
+    } finally {
+      cleanup(root, container)
+      useWikiStore.setState({ novelMode: before })
+    }
+  })
+
+  it.each([
+    ["search", "plot-search", "剧情搜索"],
+    ["reviewCenter", "review-center", "审查中心"],
+  ] as const)("恢复到已停用的 %s 视图时提供插件页入口", async (view, plugin, title) => {
+    const wasEnabled = isBuiltinPluginEnabled(plugin)
+    setBuiltinPluginEnabled(plugin, false)
+    const { container, root } = await renderWithView(view)
+    try {
+      expect(container.querySelector('[data-ui-page="builtin-disabled"] h2')?.textContent).toBe(`「${title}」已关闭`)
+      const open = [...container.querySelectorAll("button")].find((item) => item.textContent === "打开插件页")!
+      await act(async () => open.click())
+      expect(useWikiStore.getState().activeView).toBe("plugins")
+      await expect.poll(() => container.querySelector("h1")?.textContent).toBe("内置和已安装插件")
+    } finally {
+      cleanup(root, container)
+      setBuiltinPluginEnabled(plugin, wasEnabled)
+    }
   })
 })

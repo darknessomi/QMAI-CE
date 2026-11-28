@@ -224,8 +224,8 @@ fn schedule_profile_cleanup(path: PathBuf) {
 ///
 /// 关窗 = 用户完成了登录/设置，因此关窗后会自动「重新探活 + 重抓模型」，
 /// 用户不必回设置页手动点「刷新模型」（见函数末尾的 `CloseRequested` 处理）。
-pub fn open_provider_window(
-    app: &AppHandle,
+pub fn open_provider_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     plugin_id: &str,
     provider_id: &str,
     provider_url: &str,
@@ -365,7 +365,11 @@ pub fn open_provider_window(
 ///
 /// 返回 `true` 表示确实关了一个窗口（调用方可据此提示用户）；没有窗口时
 /// 返回 `false` 而不是报错 —— "窗口已经关了"不是失败。
-pub fn close_provider_window_silent(app: &AppHandle, plugin_id: &str, provider_id: &str) -> bool {
+pub fn close_provider_window_silent<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    plugin_id: &str,
+    provider_id: &str,
+) -> bool {
     let label = window_label(plugin_id, provider_id);
     let Some(window) = app.get_webview_window(&label) else {
         return false;

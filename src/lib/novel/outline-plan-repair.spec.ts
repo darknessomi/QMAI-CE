@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import type { streamChat } from "@/lib/llm-client"
 import { getOutlinePlanRequiredElements } from "./outline-plan-elements"
 import {
   OUTLINE_PLAN_MARKER_CLOSE,
@@ -175,6 +176,51 @@ describe("resolveOutlinePlanProtocol", () => {
     })
     expect(repair).not.toHaveBeenCalled()
     expect(gate.validation.kind).toBe("invalid")
+  })
+
+  it.each(["ready", "incomplete", "rebuild"] as const)("从长篇回复提炼可用协议（%s）", async (scenario) => {
+    const body = "只为第 11 到 15 章编写章纲，按现有卷纲保持剧情节奏。".repeat(4)
+    const text = `${body}\n${OUTLINE_PLAN_MARKER_OPEN}\n{\n${OUTLINE_PLAN_MARKER_CLOSE}`
+    const stream = vi.fn<typeof streamChat>()
+      .mockImplementationOnce(async (_config, _messages, callbacks) => {
+        if (scenario === "rebuild") callbacks.onError(new Error("模拟第一次回复中断"))
+        else callbacks.onToken(scenario === "ready" ? readyReply() : planWithoutSteps())
+        callbacks.onDone()
+      })
+      .mockImplementationOnce(async (_config, _messages, callbacks) => {
+        callbacks.onToken(readyReply())
+        callbacks.onDone()
+      })
+
+    const gate = await resolveOutlinePlanProtocol({ ...base, module: "", text, stream })
+    expect(stream).toHaveBeenCalledTimes(scenario === "rebuild" ? 2 : 1)
+    const repairPrompt = stream.mock.calls[0]?.[1][0]?.content
+    expect(repairPrompt).toContain("对「大纲」")
+    expect(repairPrompt).toContain("## 本轮必填要素")
+    expect(repairPrompt).toContain(body)
+    expect(stream.mock.calls[0]?.[3]).toBe(base.signal)
+    if (scenario === "rebuild") {
+      const rebuildPrompt = stream.mock.calls[1]?.[1][0]?.content
+      expect(rebuildPrompt).toContain("协议块缺失或无法解析，请据此重建")
+      expect(rebuildPrompt).toContain(body)
+    }
+    if (scenario === "incomplete") {
+      expect(gate.validation).toMatchObject({ kind: "needs_input", downgraded: true })
+      expect(gate.notice).toContain("生成步骤")
+    } else {
+      expect(gate.validation).toMatchObject({ kind: "ready", protocol: { plan: { summary: READY_PLAN.summary } } })
+      expect(gate.notice).toBe("")
+    }
+  })
+
+  it("缺生成步骤且没有补齐依据时，保留原始诊断", async () => {
+    const stream = vi.fn<typeof streamChat>().mockRejectedValueOnce(new Error("模拟网络中断"))
+    const gate = await resolveOutlinePlanProtocol({ ...base, required: [], text: planWithoutSteps(), stream })
+    expect(stream).toHaveBeenCalledTimes(1)
+    const prompt = stream.mock.calls[0]?.[1][0]?.content
+    expect(prompt).toContain("## 待修的协议")
+    expect(prompt).toContain(READY_PLAN.summary)
+    expect(gate).toEqual({ validation: { kind: "invalid", error: expect.stringContaining("生成步骤") }, notice: "" })
   })
 })
 

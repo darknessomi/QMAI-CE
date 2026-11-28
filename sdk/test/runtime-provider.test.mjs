@@ -75,6 +75,150 @@ function request(port, path, { method = "GET", token, body, raw, headers = {} } 
   });
 }
 
+test("延迟监听后再附加端口，缺失模型目录时返回空列表", async (t) => {
+  const logs = [];
+  const handle = serveProvider({ chat: async () => {} }, {
+    listen: false, port: 0, token: "test-token", stderr: { write: (chunk) => logs.push(chunk) },
+  });
+  t.after(() => handle.close());
+  await handle.ready;
+  assert.equal(handle.port(), undefined);
+  await handle.close();
+  const port = await handle.attach(0);
+  assert.equal(handle.port(), port);
+  assert.equal((await request(port, "/health", { method: "POST" })).status, 405);
+  const models = await request(port, "/v1/models", { token: "test-token" });
+  assert.equal(models.status, 200);
+  assert.deepEqual(JSON.parse(models.text), { object: "list", data: [] });
+  assert.match(logs.join(""), /没有 models\(\) 函数/);
+
+  const exits = [];
+  const conflict = serveProvider(makeProvider(), {
+    listen: false, token: "test-token", stderr: { write: (chunk) => logs.push(chunk) },
+    exit: (code) => exits.push(code),
+  });
+  t.after(() => conflict.close());
+  await assert.rejects(conflict.attach(port), { code: "EADDRINUSE" });
+  assert.deepEqual(exits, [1]);
+  assert.equal((await request(port, "/health")).status, 200);
+});
+
+test("模型目录跳过空 ID，显式能力字段优先，读取失败后仍可用", async (t) => {
+  let attempt = 0;
+  const { handle, port, logs } = await startServer(makeProvider({
+    models() {
+      if (++attempt === 1) throw new Error("目录暂时不可用");
+      return [
+        null, { id: " " },
+        {
+          id: "fixture", displayName: " 展示名称 ", maxInputTokens: 40000,
+          _qmai: { displayName: "定制名称", maxInputTokens: 45000, supportsVision: true },
+        },
+      ];
+    },
+  }));
+  t.after(() => handle.close());
+  const options = { token: "test-token" };
+  const failure = await request(port, "/v1/models", options);
+  assert.equal(failure.status, 500);
+  assert.equal(JSON.parse(failure.text).error.message, "目录暂时不可用");
+  const recovered = await request(port, "/v1/models", options);
+  assert.equal(recovered.status, 200);
+  const [model] = JSON.parse(recovered.text).data;
+  assert.equal(JSON.parse(recovered.text).data.length, 1);
+  assert.equal(model.name, "展示名称");
+  assert.equal(model.maxInputTokens, undefined);
+  assert.deepEqual(model._qmai, { displayName: "定制名称", maxInputTokens: 45000, supportsVision: true });
+  assert.match(logs.join(""), /没有 id 的模型/);
+  assert.match(logs.join(""), /缺少 maxOutputTokens/);
+});
+
+test("无效凭据和非对象聊天入参都在业务回调前被拦截", async (t) => {
+  const received = [];
+  const { handle, port, logs } = await startServer(makeProvider({
+    onCredential(input) {
+      received.push(input);
+      return { ok: false, message: "夹具业务返回" };
+    },
+    chat() {
+      throw new Error("无效请求不应进入聊天回调");
+    },
+  }));
+  t.after(() => handle.close());
+  const submit = (body) => request(port, "/login/credential", {
+    method: "POST", token: "test-token", body,
+  });
+  for (const [body, reason] of [
+    [[], "JSON 对象"],
+    [{ kind: " ", value: "fixture" }, "缺少 kind"],
+    [{ kind: "import-file", value: 3 }, "缺少 value"],
+  ]) {
+    const rejected = await submit(body);
+    assert.equal(rejected.status, 400);
+    assert.ok(JSON.parse(rejected.text).error.includes(reason));
+  }
+  assert.deepEqual(received, []);
+  const save = await submit({ kind: " import-file ", value: "fixture-input", filename: "  " });
+  assert.equal(save.status, 200);
+  assert.deepEqual(JSON.parse(save.text), { ok: false, message: "夹具业务返回" });
+  assert.deepEqual(received, [{ kind: "import-file", value: "fixture-input", filename: undefined }]);
+  assert.match(logs.join(""), /要表达失败请抛错/);
+  assert.doesNotMatch(logs.join(""), /fixture-input/);
+  for (const raw of ["[]", "not-json"]) {
+    const chat = await request(port, "/v1/chat/completions", { method: "POST", token: "test-token", raw });
+    assert.equal(chat.status, 400);
+    assert.match(JSON.parse(chat.text).error.message, /JSON/);
+  }
+});
+
+test("健康检查与模型目录分别拒绝不支持的请求方法", async (t) => {
+  const { handle, port } = await startServer(makeProvider());
+  t.after(() => handle.close());
+  for (const endpoint of ["/health", "/v1/models"]) {
+    const response = await request(port, endpoint, { method: "POST", token: "test-token", body: {} });
+    assert.equal(response.status, 405);
+    assert.equal(JSON.parse(response.text).error.message, "只支持 GET");
+  }
+  const unsupported = await request(port, "/v1/not-found", { token: "test-token" });
+  assert.equal(unsupported.status, 404);
+  assert.equal(JSON.parse(unsupported.text).error.message, "not found");
+});
+
+test("非流式保留提供者的推理文本，非 Error 异常也能返回可用的错误信息", async (t) => {
+  const cases = new Map([
+    ["empty-error", null],
+    ["plain-error", "测试提供者无响应"],
+    ["data-error", { reason: "余额不足" }],
+  ]);
+  const circular = { code: "fixture-circular" };
+  circular.self = circular;
+  cases.set("circular-error", circular);
+  const { handle, port } = await startServer(makeProvider({
+    async chat(context, { onDelta }) {
+      if (cases.has(context.model)) throw cases.get(context.model);
+      onDelta("缓冲内容");
+      return { text: "确定的答案", reasoningContent: "根据东岸潮汐记录", usage: { promptTokens: 12, completionTokens: 3 } };
+    },
+  }));
+  t.after(() => handle.close());
+  const completion = (model) => request(port, "/v1/chat/completions", {
+    method: "POST", token: "test-token", body: { model, messages: [{ role: "user", content: "查询潮汐" }], stream: false },
+  });
+  const reply = await completion("with-reasoning");
+  assert.equal(reply.status, 200);
+  assert.deepEqual(JSON.parse(reply.text).choices[0].message, {
+    role: "assistant", content: "确定的答案", reasoning_content: "根据东岸潮汐记录",
+  });
+  for (const [model, expected] of [
+    ["empty-error", "未知错误"], ["plain-error", "测试提供者无响应"],
+    ["data-error", '{"reason":"余额不足"}'], ["circular-error", "[object Object]"],
+  ]) {
+    const response = await completion(model);
+    assert.equal(response.status, 500);
+    assert.equal(JSON.parse(response.text).error.message, expected);
+  }
+});
+
 test("/health 不鉴权就能 200（宿主探活不带令牌）", async () => {
   const { handle, port } = await startServer(makeProvider());
   try {

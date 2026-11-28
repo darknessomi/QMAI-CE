@@ -4,7 +4,7 @@
  * Exercises runStructuralLint (always) and runSemanticLint (when the
  * scenario provides an llm-response.txt) against a materialized wiki dir.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest"
+import { describe, it, expect, afterAll, beforeAll, beforeEach, afterEach, vi } from "vitest"
 import path from "node:path"
 import fs from "node:fs/promises"
 import { realFs, createTempProject } from "@/test-helpers/fs-temp"
@@ -26,16 +26,19 @@ import { runStructuralLint, runSemanticLint, type LintResult } from "./lint"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useActivityStore } from "@/stores/activity-store"
 
-const FIXTURES_ROOT = path.join(process.cwd(), "tests", "fixtures", "scenarios-lint")
+let fixtures: Awaited<ReturnType<typeof createTempProject>>
 
 const shimScenarios = lintScenarios // shorthand
 
 beforeAll(async () => {
-  await fs.rm(FIXTURES_ROOT, { recursive: true, force: true })
-  await fs.mkdir(FIXTURES_ROOT, { recursive: true })
-  for (const s of shimScenarios) {
-    await materializeScenario(s, FIXTURES_ROOT)
+  fixtures = await createTempProject("lint-scenarios-fixtures")
+  for (const scenario of shimScenarios) {
+    await materializeScenario(scenario, fixtures.path)
   }
+})
+
+afterAll(async () => {
+  await fixtures?.cleanup()
 })
 
 beforeEach(() => {
@@ -52,7 +55,7 @@ async function setup(scenario: LintScenario): Promise<Ctx> {
   const tmp = await createTempProject(
     `lint-${scenario.name.replace(/\//g, "-")}`,
   )
-  const initialWikiDir = path.join(FIXTURES_ROOT, scenario.name, "initial-wiki")
+  const initialWikiDir = path.join(fixtures.path, scenario.name, "initial-wiki")
   await copyDir(initialWikiDir, tmp.path)
 
   useWikiStore.setState({
@@ -75,7 +78,7 @@ async function setup(scenario: LintScenario): Promise<Ctx> {
 
   if (scenario.llmResponse !== undefined) {
     currentLlmResponse = await fs.readFile(
-      path.join(FIXTURES_ROOT, scenario.name, "llm-response.txt"),
+      path.join(fixtures.path, scenario.name, "llm-response.txt"),
       "utf-8",
     )
   }

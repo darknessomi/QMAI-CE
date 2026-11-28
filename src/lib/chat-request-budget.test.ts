@@ -125,6 +125,60 @@ describe("trimChatMessagesToBudget", () => {
 })
 
 describe("trimChatMessagesToTokenBudget", () => {
+  it("按字符或 token 压缩图文请求时保留可容纳的整张图与任务说明", () => {
+    const largeImage = { type: "image" as const, mediaType: "image/png", dataBase64: text(1_600, "A") }
+    const thumbnail = { type: "image" as const, mediaType: "image/png", dataBase64: "AAECAw==" }
+    const instruction = { type: "text" as const, text: "按照封面缩略图整理描述。" }
+    const messages: ChatMessage[] = [{ role: "user", content: [instruction, largeImage, thumbnail] }]
+    const trimmedByChars = trimChatMessagesToBudget(messages, 90)
+    const trimmedByTokens = trimChatMessagesToTokenBudget(messages, 90)
+    expect(trimmedByChars[0].content).toEqual([instruction, thumbnail])
+    expect(trimmedByTokens[0].content).toEqual([instruction, thumbnail])
+    expect(estimateChatMessagesTokens(trimmedByTokens)).toBeLessThanOrEqual(90)
+    expect(messages[0].content).toHaveLength(3)
+  })
+
+  it("保留最后一组工具调用 ID 与结果，缩减超出预算的参数", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "核对渡口资料" },
+      {
+        role: "assistant", content: "",
+        tool_calls: [{
+          id: "read-latest", type: "function",
+          function: { name: "read_outline", arguments: JSON.stringify({ title: "资料".repeat(1_000) }) },
+        }],
+      },
+      { role: "tool", content: "夜间停止渡运。", tool_call_id: "read-latest", name: "read_outline" },
+    ]
+    const trimmed = trimChatMessagesToTokenBudget(messages, 120)
+    expect(trimmed).toEqual([
+      messages[0],
+      expect.objectContaining({ tool_calls: [
+        { id: "read-latest", type: "function", function: { name: "read_outline", arguments: "{}" } },
+      ] }),
+      messages[2],
+    ])
+    expect(estimateChatMessagesTokens(trimmed)).toBeLessThanOrEqual(120)
+  })
+
+  it("保留 Responses 原始推理载荷，预算低于不可拆载荷时报告错误", () => {
+    const replay: ChatMessage = {
+      role: "assistant", content: "后续答复",
+      responsesOutput: [{ type: "reasoning", id: "fixture-reasoning", encrypted_content: "AaBb".repeat(100), summary: [] }],
+    }
+    const messages: ChatMessage[] = [
+      { role: "system", content: "请沿用项目要求。".repeat(200) },
+      { role: "user", content: "继续整理人物设定" },
+      replay,
+    ]
+    const immutableBudget = estimateChatMessagesTokens([replay])
+    const trimmed = trimChatMessagesToTokenBudget(messages, immutableBudget + 40)
+    expect(trimmed.at(-1)).toBe(replay)
+    expect(trimmed[0].content).toContain("项目要求")
+    expect(trimmed[1].content).toBe("继续整理人物设定")
+    expect(() => trimChatMessagesToTokenBudget(messages, immutableBudget - 1)).toThrow(LlmContextBudgetError)
+  })
+
   it("uses CJK-aware estimation for Chinese, English, and mixed content", () => {
     const chinese = [{ role: "user" as const, content: "中".repeat(100) }]
     const english = [{ role: "user" as const, content: "a".repeat(100) }]

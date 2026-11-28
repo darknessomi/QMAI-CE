@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { validateDirectory } from "../validate.mjs";
+import { main, validateDirectory } from "../validate.mjs";
 
 const VALIDATE_ENTRY = fileURLToPath(new URL("../validate.mjs", import.meta.url));
 const SAMPLES = fileURLToPath(new URL("../../samples/plugins/", import.meta.url));
@@ -32,6 +32,345 @@ function makePluginDir(manifest, files = {}) {
   }
   return dir;
 }
+
+function validateFixture(t, fields, files) {
+  const dir = makePluginDir({
+    schema: 3,
+    id: "fixture-plugin",
+    name: "测试插件",
+    version: "1.0.0",
+    ...fields,
+  }, files);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return validateDirectory(dir);
+}
+
+test("读取清单时区分 JSON 语法错误和顶层类型错误", async (t) => {
+  for (const [contents, error] of [
+    ["{", /plugin\.json 不是合法 JSON/],
+    ["[]", /plugin\.json 顶层必须是对象/],
+  ]) {
+    await t.test(contents, (subtest) => {
+      const result = validateFixture(subtest, {}, { "plugin.json": contents });
+      assert.equal(result.ok, false);
+      assert.equal(result.errors.length, 1);
+      assert.match(result.errors[0], error);
+    });
+  }
+});
+
+test("CLI 无目录时提示用法，多个目录中有坏清单时返回失败", (t) => {
+  const stdout = t.mock.method(process.stdout, "write", () => true);
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  assert.equal(main(["--ignored"]), 2);
+  assert.match(stderr.mock.calls[0].arguments[0], /用法：.*<插件目录>/);
+  assert.equal(stdout.mock.callCount(), 0);
+
+  const valid = makePluginDir({ schema: 3, id: "valid-plugin", name: "正常插件", version: "1.0.0" });
+  const invalid = makePluginDir({ schema: 3, id: "BAD ID", name: "坏清单", version: "1.0.0" });
+  t.after(() => {
+    rmSync(valid, { recursive: true, force: true });
+    rmSync(invalid, { recursive: true, force: true });
+  });
+  assert.equal(main([valid, invalid]), 1);
+  const output = stdout.mock.calls.map(({ arguments: [value] }) => value).join("");
+  assert.ok(output.indexOf(`=== ${valid} ===`) < output.indexOf(`=== ${invalid} ===`));
+  assert.match(output, /校验通过/);
+  assert.match(output, /"BAD ID" 不合法/);
+});
+
+test("内容包诊断区分重复 ID、目录、超限和损坏文件", (t) => {
+  const result = validateFixture(t, {
+    contributes: { contentPacks: [
+      null,
+      { id: "duplicate", title: "正常条目", file: "valid.json" },
+      { id: "duplicate", title: "", slot: 4, maxItems: -1, actions: {}, file: "entries" },
+      { id: "bad name", title: "坏文件名", file: "notes\\entries" },
+      { id: "oversize", title: "体积限制", maxItems: 100_000, file: "large.json" },
+      { id: "broken", title: "损坏文件", file: "broken.json" },
+    ] },
+  }, {
+    "valid.json": { version: 1, items: [] },
+    "entries/story.json": "{}",
+    "large.json": " ".repeat(5 * 1024 * 1024 + 1),
+    "broken.json": "{",
+  });
+  assert.equal(result.ok, false);
+  for (const expected of [
+    /contentPacks\[0\] 必须是对象/, /id = "duplicate" 重复/, /title 不能为空/,
+    /slot 必须是字符串/, /maxItems 必须是非负整数/, /actions 必须是数组/,
+    /file 不是文件：entries/, /id = "bad name" 不合法/, /file = .*不合法/,
+    /large\.json 过大/, /broken\.json 不是合法 JSON/,
+  ]) assert.ok(result.errors.some((error) => expected.test(error)), String(expected));
+  assert.ok(result.warnings.some((warning) => /maxItems.*超过硬顶/.test(warning)));
+});
+
+test("同时报告动作表单、预处理和输出配置的问题", (t) => {
+  const prompt = { system: "整理渡口资料", user: "根据指定格式归档" };
+  const result = validateFixture(t, {
+    contributes: { actions: [
+      null,
+      { id: "Invalid ID", title: "", slot: 4, form: { fields: "invalid" }, prompt: null },
+      { id: "gather", title: "集合素材", prompt, form: { fields: [
+        true, { type: "select", options: [] }, { key: "place" }, { key: "place" },
+      ] }, prepare: [false, { var: "prepared" }], output: "text" },
+      { id: "gather", title: "重名", prompt: { ...prompt, user: "" }, output: { mode: "text", targets: {} } },
+      { id: "other", title: "整理", prompt, output: { targets: [true, { kind: "project-field", label: 5 }] } },
+    ] },
+  });
+  assert.equal(result.ok, false);
+  for (const expected of [
+    /actions\[0\] 必须是对象/, /id = "Invalid ID" 不合法/, /slot 必须是字符串/,
+    /form 必须是/, /prompt 必须提供/, /output 必须声明/, /output 必须是对象/,
+    /id = "gather" 重复/, /prompt.user 不能为空/, /targets 必须是数组/,
+    /targets\[0\] 必须是对象/, /label 必须是字符串/, /必须给 field/,
+  ]) assert.ok(result.errors.some((error) => expected.test(error)), String(expected));
+  for (const expected of [
+    /title 为空/, /fields\[0\] 不是对象/, /缺少 key/, /没有 options/,
+    /key = "place" 重复/, /prepare\[0\] 不是对象/, /prepare\[1\] 没有 tool/,
+  ]) assert.ok(result.warnings.some((warning) => expected.test(warning)), String(expected));
+});
+
+test("清单诊断在一次检查中列出身份字段和 runtime 的独立错误", (t) => {
+  const result = validateFixture(t, {
+    schema: 4,
+    id: "My Plugin",
+    name: "章".repeat(65),
+    author: "匿名",
+    requires: [],
+    kind: ["future-kind"],
+    inject: ["host.unknown"],
+    autoStart: "true",
+    permissions: ["unknown:permission", "fs:project-write"],
+    runtime: {
+      type: "ruby",
+      keepAlive: "true",
+      args: [1],
+      startTimeoutMs: 999,
+    },
+    contributes: { tools: [null, { name: "Run", parameters: [] }, { name: "run" }, { name: "run" }] },
+  });
+
+  assert.equal(result.ok, false);
+  const errors = result.errors.join("\n");
+  for (const diagnostic of [
+    /schema = 4 不支持/, /id = "My Plugin" 不合法/, /name 太长（65 字符/,
+    /author 必须是对象/, /requires 必须是对象/, /autoStart 必须是布尔值/,
+    /inject 里的 "host.unknown" 不存在/, /permissions 里的 "unknown:permission" 不存在/,
+    /runtime.type = "ruby" 不支持/, /runtime.entry 必须声明/, /runtime.keepAlive 必须是布尔值/,
+    /runtime.args 必须是字符串数组/, /runtime.startTimeoutMs = 999 超出范围/,
+    /tools\[0\] 必须是对象/, /tools\[1\].name = "Run" 不合法/,
+    /tools\[1\].parameters 必须是对象/, /tools\[3\].name = "run" 重复/,
+  ]) assert.match(errors, diagnostic);
+  assert.match(result.warnings.join("\n"), /future-kind.*会被忽略/);
+});
+
+test("模型供应商声明必须兼容清单版本且 ID 不得冲突", (t) => {
+  const result = validateFixture(t, {
+    schema: 1,
+    runtime: { type: "node", entry: "index.js" },
+    contributes: {
+      providers: [
+        null,
+        { id: "openai", name: "示例", authKind: "none" },
+        { id: "Invalid ID", name: "", authKind: "manual" },
+        { id: "fiction-model", name: "模型", authKind: "browser-login", authDomains: [], settingsPagePath: "login" },
+        { id: "fiction-model", name: "模".repeat(65), authKind: "none", capabilities: ["unknown"] },
+      ],
+    },
+  });
+
+  assert.equal(result.ok, false);
+  const errors = result.errors.join("\n");
+  for (const diagnostic of [
+    /schema 1 的清单不能声明 contributes.providers/, /没有 net:listen 权限/,
+    /providers\[0\] 必须是对象/, /"openai" 与内置 provider 重名/,
+    /providers\[2\].id = "Invalid ID" 不合法/, /providers\[2\].name 不能为空/,
+    /authKind = "manual" 不合法/, /browser-login 时必须声明 authDomains/,
+    /settingsPagePath = "login" 不合法/, /"fiction-model" 重复/,
+    /providers\[4\].name 太长/, /capabilities 里的 "unknown" 不存在/,
+  ]) assert.match(errors, diagnostic);
+});
+
+test("内容包报告缺失文件、错误文件结构和条数限制", (t) => {
+  const result = validateFixture(t, {
+    kind: ["declarative"],
+    contributes: {
+      contentPacks: [
+        { id: "missing", title: "缺文件的包", file: "content/missing.json" },
+        { id: "broken", title: "坏 JSON", file: "content/broken.json" },
+        { id: "array", title: "顶层错误", file: "content/array.json" },
+        { id: "no-items", title: "条目不是数组", file: "content/no-items.json" },
+        { id: "limited", title: "只允许一条", file: "content/limited.json", maxItems: 1 },
+      ],
+    },
+  }, {
+    "content/broken.json": "{",
+    "content/array.json": [],
+    "content/no-items.json": { version: 1, items: null },
+    "content/limited.json": { version: 1, items: [null, { id: "ready", title: "灵感", body: "正文", tags: [1] }] },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.length, 7);
+  const errors = result.errors.join("\n");
+  for (const diagnostic of [
+    /文件不存在：content\/missing.json/, /broken.json 不是合法 JSON/,
+    /array.json 顶层必须是对象/, /no-items.json 的 items 必须是数组/,
+    /limited.json 条目数 2 超过上限 1/, /第 1 条必须是对象/, /第 2 条的 tags 必须是字符串数组/,
+  ]) assert.match(errors, diagnostic);
+});
+
+test("配置、插槽版本和钩子的声明错误不会被静默忽略", (t) => {
+  const result = validateFixture(t, {
+    runtime: { type: "node", entry: "index.js" },
+    contributes: {
+      tools: [{ name: "transform" }],
+      hooks: [
+        null,
+        { on: "afterSave", impl: "automatic" },
+        { on: "afterLlmResponse", impl: "prompt", template: "", timeoutMs: 120001, gate: "true", priority: 0.5 },
+        { on: "beforeLlmRequest", impl: "process" },
+        { on: "afterPolish", impl: "process", tool: "external" },
+      ],
+    },
+    slots: ["unknown"],
+    requiresSlot: { "chapter-toolbar": 2, "outline-toolbar": 0, unknown: 1 },
+    configSchema: { type: "array", properties: [] },
+  });
+
+  assert.equal(result.ok, false);
+  const errors = result.errors.join("\n");
+  for (const diagnostic of [
+    /hooks\[0\] 必须是对象/, /"afterSave" 不是合法事件/, /impl = "automatic" 不合法/,
+    /必须提供非空 template/, /timeoutMs = 120001 超出范围/, /gate 必须是布尔值/,
+    /priority 必须是整数/, /必须提供非空 tool/, /slots 里的 "unknown" 不存在/,
+    /requiresSlot.chapter-toolbar 需要插槽 API 版本 2/, /requiresSlot.outline-toolbar 必须是 ≥1 的整数/,
+    /requiresSlot 里的 "unknown" 不存在/, /configSchema.properties 必须是对象/,
+  ]) assert.match(errors, diagnostic);
+  assert.match(result.warnings.join("\n"), /tool = "external" 不在 contributes.tools/);
+  assert.match(result.warnings.join("\n"), /configSchema.type = "array"/);
+});
+
+test("动作可使用 prepare 产生的变量，预览出入仅提示", (t) => {
+  const result = validateFixture(t, {
+    kind: ["declarative"],
+    configSchema: { type: "object", properties: { tone: { type: "string" } }, additionalProperties: false },
+    contributes: {
+      actions: [{
+        id: "compose",
+        title: "创作",
+        form: { fields: [{ key: "genre", type: "select", optionsFrom: { tool: "list_genres" } }] },
+        prepare: [{ tool: "prepare_material", var: "material" }],
+        prompt: { system: "基调：{{config.tone}}", user: "基于{{material}}写作，题材{{genre}}" },
+        output: { mode: "text", targets: [{ kind: "project-field", field: "bookTitle" }] },
+      }],
+      contentPacks: [{
+        id: "starters",
+        title: "开场",
+        file: "content/starters.json",
+        actions: [{ kind: "run-action", actionId: "compose" }],
+      }],
+    },
+    preview: {
+      actions: [{ id: "compose" }, { id: "removed" }],
+      contentPacks: [{ id: "starters", count: 2 }, { id: "removed" }],
+    },
+  }, {
+    "content/starters.json": { version: 1, items: [{ id: "start", title: "题目", body: "开场正文" }] },
+  });
+
+  assert.equal(result.ok, true, result.errors.join("\n"));
+  assert.equal(result.warnings.length, 3);
+  const warnings = result.warnings.join("\n");
+  assert.match(warnings, /preview.actions 里的 "removed" 不在 contributes.actions/);
+  assert.match(warnings, /"starters" 写 count = 2，实际有 1 条/);
+  assert.match(warnings, /preview.contentPacks 里的 "removed" 不在 contributes.contentPacks/);
+});
+
+test("动作输出区分可降级的选项和无法执行的目标", (t) => {
+  const prompt = { system: "润色文章", user: "请给出建议" };
+  const result = validateFixture(t, {
+    kind: ["declarative"],
+    contributes: {
+      actions: [
+        { id: "missing", title: "未配置输出", prompt },
+        { id: "invalid", title: "输出格式错误", prompt, output: "text" },
+        { id: "array", title: "目标格式错误", prompt, output: { targets: {} } },
+        {
+          id: "fallback", title: "输出降级", prompt,
+          output: {
+            mode: "rich",
+            presentation: "cards",
+            targets: [{ kind: "project-field" }, { kind: "project-field", field: "bookIntro" }],
+          },
+        },
+      ],
+    },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.length, 4);
+  const errors = result.errors.join("\n");
+  assert.match(errors, /actions\[0\].output 必须声明/);
+  assert.match(errors, /actions\[1\].output 必须是对象/);
+  assert.match(errors, /actions\[2\].output.targets 必须是数组/);
+  assert.match(errors, /targets\[0\].*必须给 field/);
+
+  const warnings = result.warnings.join("\n");
+  assert.match(warnings, /mode = "rich".*降级为 "text"/);
+  assert.match(warnings, /presentation = "cards" 不认识/);
+  assert.match(warnings, /field = "bookIntro" 目前没有写通道/);
+});
+
+test("畸形的清单段落分别报告，数字标签与不可识别的表单类型得到不同级别的诊断", (t) => {
+  const broken = validateFixture(t, {
+    name: " ", permissions: "fs:project-read", contributes: "actions",
+    runtime: "node", requiresSlot: [], configSchema: [], preview: [],
+  });
+  assert.equal(broken.ok, false);
+  for (const message of [
+    "name 不能为空", "permissions 必须是字符串数组", "contributes 必须是对象",
+    "runtime 必须是对象", "requiresSlot 必须是对象", "configSchema 必须是对象", "preview 必须是对象",
+  ]) assert.ok(broken.errors.some(error => error.includes(message)), message);
+
+  const malformed = validateFixture(t, {
+    runtime: { entry: "/outside/plugin.js" },
+    contributes: { actions: [{
+      id: "edit", title: "编辑", form: { fields: [{ key: "tone", type: "dial" }] },
+      prompt: { user: "示例输入", system: "示例说明" },
+      output: { targets: [{ kind: "chapter-note", label: 1 }] },
+    }] },
+  });
+  assert.equal(malformed.ok, false);
+  assert.match(malformed.errors.join("\n"), /runtime.type 必须声明/);
+  assert.match(malformed.errors.join("\n"), /runtime.entry.*必须是插件目录内的相对路径/);
+  assert.match(malformed.errors.join("\n"), /label 必须是字符串/);
+  assert.match(malformed.warnings.join("\n"), /"dial" 不认识，宿主会按 text 渲染/);
+  assert.match(malformed.infos.join("\n"), /还没有章节备注的存储/);
+});
+
+test("预览工具和钩子能保留提示，内容包禁止引用其他插件的动作", (t) => {
+  const report = validateFixture(t, {
+    runtime: { type: "node", entry: "index.js" },
+    contributes: {
+      tools: [{ name: "fixture_read", description: "返回样本数据" }],
+      hooks: [{ on: "beforeLlmRequest", impl: "prompt", template: "{{text}}{{project.name}}{{config.tone}}{{unknown}}" }],
+      contentPacks: [{
+        id: "examples", title: "样本", file: "examples.json",
+        actions: [{ kind: "run-action" }, { kind: "run-action", actionId: "another-action" }],
+      }],
+    },
+    preview: { tools: [{ name: "fixture_read" }, { name: "old_preview" }] },
+  }, { "examples.json": { version: 1, items: [{ id: "sample", title: "渡口", body: "介绍渡船安排。" }] } });
+  assert.equal(report.ok, false);
+  assert.match(report.errors.join("\n"), /run-action，必须给 actionId/);
+  assert.match(report.errors.join("\n"), /another-action.*不在本插件的 actions 里/);
+  assert.match(report.warnings.join("\n"), /preview.tools 里的 "old_preview" 不在 contributes.tools/);
+  const warnings = report.infos.filter(line => line.includes("钩子上下文的标准变量"));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\{\{unknown\}\}/);
+});
 
 test("真实样例 idea-generator 通过（退出码 0）", () => {
   const dir = join(SAMPLES, "idea-generator");

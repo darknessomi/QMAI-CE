@@ -1003,23 +1003,24 @@ function CollapsiblePanel({
 
   return (
     <div className="overflow-hidden rounded-lg border bg-background shadow-lg">
-      <div className="flex items-center justify-between border-b px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
         <button
           type="button"
+          aria-expanded={!isCollapsed}
           onClick={() => setIsCollapsed(!isCollapsed)}
           className="flex flex-1 items-center gap-2.5 text-left"
         >
           <Icon className="h-4 w-4 text-primary" />
           <span className="text-sm font-medium">{title}</span>
-          {rightContent}
-          <div className="ml-auto flex items-center gap-2">
+          <span className="ml-auto flex items-center gap-2">
             {isCollapsed ? (
               <ChevronDown className="h-4 w-4 text-muted-foreground transition-transform duration-300" />
             ) : (
               <ChevronUp className="h-4 w-4 text-muted-foreground transition-transform duration-300" />
             )}
-          </div>
+          </span>
         </button>
+        {rightContent}
       </div>
       <div
         className="transition-all duration-300 ease-in-out overflow-hidden"

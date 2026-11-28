@@ -6,7 +6,8 @@ import { jsonrepair } from "jsonrepair"
 
 function stripMarkdownFence(raw: string): string {
   const trimmed = raw.trim()
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return trimmed
+  const fenced = trimmed.match(/(?:^|\r?\n)[ \t]*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```(?=[ \t]*(?:\r?\n|$))/i)
   if (fenced) return fenced[1].trim()
   return trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim()
 }

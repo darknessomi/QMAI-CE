@@ -82,6 +82,45 @@ async function waitFor(predicate, timeoutMs = 3_000) {
   }
 }
 
+test("工具返回多段内容、业务错误和空结果时保留各自的协议语义", async (t) => {
+  const content = [{ type: "text", text: "第一段" }, { type: "text", text: "第二段" }];
+  const cases = [
+    ["parts", content, { content }],
+    ["content_error", { content, isError: true }, { content, isError: true }],
+    ["business_error", { text: "缺少草稿", isError: true }, {
+      content: [{ type: "text", text: "缺少草稿" }], isError: true,
+    }],
+    ["count", 23, { content: [{ type: "text", text: "23" }] }],
+    ["empty", undefined, { content: [{ type: "text", text: "（工具没有返回内容）" }] }],
+  ];
+  const plugin = startPlugin(echoPlugin({
+    tools: Object.fromEntries(cases.map(([name, value]) => [name, { handler: () => value }])),
+  }));
+  t.after(() => plugin.stop());
+
+  for (const [index, [name]] of cases.entries()) {
+    plugin.send({ jsonrpc: "2.0", id: index, method: "tools/call", params: { name } });
+  }
+  await waitFor(() => plugin.frames().length === cases.length);
+
+  const responses = new Map(plugin.frames().map((response) => [response.id, response]));
+  for (const [index, [name, , result]] of cases.entries()) {
+    assert.deepEqual(responses.get(index), { jsonrpc: "2.0", id: index, result }, name);
+  }
+});
+
+test("宿主提供 JSON 数组时，插件用空对象继续响应", async (t) => {
+  const plugin = startPlugin(echoPlugin({
+    tools: { config: { handler: (_args, ctx) => JSON.stringify(ctx.config) } },
+  }), { env: { QMAI_CONFIG: '["草稿"]' } });
+  t.after(() => plugin.stop());
+
+  plugin.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "config", arguments: {} } });
+  await waitFor(() => plugin.frames().length === 1);
+  assert.equal(plugin.frames()[0].result.content[0].text, "{}");
+  assert.match(plugin.out.stderr, /不是 JSON 对象，已按空配置继续/);
+});
+
 test("initialize / tools/list / tools/call 三行连发，回三行合法响应", async () => {
   const plugin = startPlugin(echoPlugin());
   plugin.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
@@ -138,6 +177,46 @@ test("未知方法回 -32601；通知（无 id）不回包", async () => {
   assert.equal(frames[0].error.code, -32601);
   assert.match(frames[0].error.message, /未知方法/);
   plugin.stop();
+});
+
+test("没有编号的初始化和列表通知不应向宿主写入响应帧", async (t) => {
+  const plugin = startPlugin(echoPlugin());
+  t.after(() => plugin.stop());
+  plugin.send({ jsonrpc: "2.0", method: "initialize", params: {} });
+  plugin.send({ jsonrpc: "2.0", id: null, method: "tools/list" });
+  plugin.send({ jsonrpc: "2.0", method: "tools/call", params: { name: "echo" } });
+  plugin.send({ jsonrpc: "2.0", method: "ping" });
+  plugin.send({ jsonrpc: "2.0", id: "health", method: "ping" });
+  await waitFor(() => plugin.frames().some((frame) => frame.id === "health"));
+  assert.deepEqual(plugin.frames(), [{ jsonrpc: "2.0", id: "health", result: {} }]);
+  assert.match(plugin.out.stderr, /没有 id 的 tools\/call/);
+});
+
+test("无效声明和参数得到诊断，后续仍可调用合法工具", async (t) => {
+  const plugin = startPlugin({
+    info: { name: " ", version: "dev" },
+    tools: {
+      old: "无效声明",
+      pending: { description: "尚未实现" },
+      count: { handler: () => ({ text: 3, error: true }) },
+    },
+  }, { env: { QMAI_PROVIDER_PORT: "65536" } });
+  t.after(() => plugin.stop());
+  assert.equal(plugin.handle.ctx.providerPort, undefined);
+  assert.deepEqual(plugin.handle.tools, ["count"]);
+  assert.match(plugin.out.stderr, /old 的声明不是对象/);
+  assert.match(plugin.out.stderr, /pending 没有 handler/);
+  assert.match(plugin.out.stderr, /不是三段 SemVer/);
+  plugin.send({ id: 1, method: "initialize" });
+  plugin.send({ id: 2, method: "tools/call", params: { name: "count", arguments: [] } });
+  plugin.send({ id: 3, method: 27 });
+  plugin.send({ id: 4, method: "tools/call", params: { name: "count" } });
+  await waitFor(() => plugin.frames().length === 4);
+  const frames = new Map(plugin.frames().map((frame) => [frame.id, frame]));
+  assert.deepEqual(frames.get(1).result.serverInfo, { name: "qmai-plugin", version: "0.0.0" });
+  assert.deepEqual(frames.get(2).error, { code: -32602, message: "params.arguments 必须是对象" });
+  assert.deepEqual(frames.get(3).error, { code: -32602, message: "缺少 method" });
+  assert.deepEqual(frames.get(4).result, { content: [{ type: "text", text: "3" }], isError: true });
 });
 
 test("调用不存在的工具回 -32602，而不是工具级 isError", async () => {

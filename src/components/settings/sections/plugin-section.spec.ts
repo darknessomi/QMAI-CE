@@ -13,6 +13,9 @@ import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { PluginSummary } from "@/lib/plugins/types"
+import { syncPluginProviders } from "@/lib/plugins/provider-sync"
+import { syncPluginTools } from "@/lib/plugins/tool-sync"
+import { syncPluginHooks } from "@/lib/plugins/hooks/runtime"
 import {
   PROCESS_STATE_BADGES,
   PluginSection,
@@ -39,6 +42,9 @@ const listMock = vi.hoisted(() => vi.fn())
 const enableMock = vi.hoisted(() => vi.fn())
 // 卸载命令的 spy：用来验证「隐藏安装入口时，卸载失败的提示条仍然看得见」。
 const uninstallMock = vi.hoisted(() => vi.fn())
+const lifecycle = vi.hoisted(() => ({
+  install: vi.fn(), installLocal: vi.fn(), disable: vi.fn(), open: vi.fn(), desktop: false,
+}))
 
 // 卡片挂载时只调 `pluginsApi.list`；启停/卸载等命令这些用例不点，给了桩只是为了
 // 误触时显式失败，而不是掉进真实的 Tauri invoke。
@@ -46,11 +52,19 @@ vi.mock("@/lib/plugins/api", () => ({
   pluginsApi: {
     list: listMock,
     enable: enableMock,
-    disable: vi.fn(),
+    disable: lifecycle.disable,
     uninstall: uninstallMock,
-    install: vi.fn(),
-    installLocal: vi.fn(),
+    install: lifecycle.install,
+    installLocal: lifecycle.installLocal,
   },
+}))
+vi.mock("@/lib/platform", async (original) => ({
+  ...await original<typeof import("@/lib/platform")>(),
+  isTauri: () => lifecycle.desktop,
+}))
+vi.mock("@tauri-apps/plugin-dialog", async (original) => ({
+  ...await original<typeof import("@tauri-apps/plugin-dialog")>(),
+  open: lifecycle.open,
 }))
 
 /*
@@ -650,6 +664,115 @@ describe("hideInstallForm：自带的安装入口可以关掉", () => {
     )
     // 不能还让人"粘贴一个 GitHub 仓库地址开始"：那个输入框已经不在这一屏上了。
     expect(host().textContent).not.toContain("粘贴一个 GitHub 仓库地址开始")
+  })
+})
+
+describe("设置中的插件安装与卸载", () => {
+  const { host, renderSection, waitForSelector } = panelTestBed()
+  beforeEach(() => {
+    lifecycle.desktop = false
+    for (const mock of [lifecycle.install, lifecycle.installLocal, lifecycle.disable, lifecycle.open]) mock.mockReset()
+    for (const sync of [syncPluginProviders, syncPluginTools, syncPluginHooks]) {
+      vi.mocked(sync).mockClear()
+    }
+  })
+  afterEach(() => {
+    lifecycle.desktop = false
+    vi.restoreAllMocks()
+  })
+
+  it("读取插件列表失败后可以重试，成功时清除错误", async () => {
+    listMock.mockRejectedValueOnce({ code: "fixture", message: "读取注册表失败" })
+    await renderSection()
+    expect((await waitForSelector('[role="alert"]')).textContent).toContain("读取注册表失败")
+    await clickButton(findButton(host(), "重新加载"))
+    expect(await waitForSelector('[data-plugin-id="panel-plugin"]')).toBeTruthy()
+    expect(host().querySelector('[role="alert"]')).toBeNull()
+    expect(listMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("远程安装会清理地址空格，失败时保留输入，成功后刷新列表", async () => {
+    const summary = pluginSummary({ id: "new-plugin", name: "", enabled: false, processState: "stopped" })
+    lifecycle.install.mockRejectedValueOnce(new Error("仓库暂时不可读")).mockResolvedValueOnce(summary)
+    await renderSection()
+    const source = host().querySelector<HTMLInputElement>("#plugin-install-source")!
+    const install = findButton(host(), "安装")
+    expect(install.disabled).toBe(true)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(source, "  https://github.com/example/fixture  ")
+      source.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => install.click())
+    expect(lifecycle.install).toHaveBeenCalledExactlyOnceWith("https://github.com/example/fixture")
+    expect((await waitForSelector('[role="alert"]')).textContent).toContain("仓库暂时不可读")
+    expect(source.value).toContain("https://github.com/example/fixture")
+
+    listMock.mockResolvedValueOnce([panelPlugin(), summary])
+    await act(async () => install.click())
+    const card = await waitForSelector('[data-plugin-id="new-plugin"]')
+    expect(card.textContent).toContain("new-plugin")
+    expect(source.value).toBe("")
+    expect(host().querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("本地安装可取消选择，校验失败时保留原因并允许重试", async () => {
+    await renderSection()
+    const local = findButton(host(), "从本地目录安装")
+    await clickButton(local)
+    expect(host().querySelector('[role="alert"]')?.textContent).toContain("需要在桌面应用里")
+    expect(lifecycle.open).not.toHaveBeenCalled()
+
+    lifecycle.desktop = true
+    lifecycle.open
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("无法打开选择器"))
+      .mockResolvedValue("/fixture/local-plugin")
+    await act(async () => {
+      local.click()
+      await expect.poll(() => lifecycle.open.mock.calls.length).toBe(1)
+    })
+    expect(lifecycle.installLocal).not.toHaveBeenCalled()
+    await clickButton(local)
+    expect(host().querySelector('[role="alert"]')?.textContent).toContain("无法打开选择器")
+
+    lifecycle.installLocal.mockRejectedValueOnce("缺少 plugin.json")
+    await clickButton(local)
+    expect(lifecycle.installLocal).toHaveBeenCalledExactlyOnceWith("/fixture/local-plugin")
+    expect(host().querySelector('[role="alert"]')?.textContent).toContain("缺少 plugin.json")
+
+    const plugin = pluginSummary({ id: "local-plugin", name: "本地示例" })
+    lifecycle.installLocal.mockResolvedValueOnce(plugin)
+    listMock.mockResolvedValueOnce([plugin])
+    await clickButton(local)
+    expect((await waitForSelector('[data-plugin-id="local-plugin"]')).textContent).toContain("本地示例")
+    expect(host().querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("停用后刷新状态，卸载只在确认后执行并保留用户数据", async () => {
+    await renderSection()
+    const card = await waitForSelector('[data-plugin-id="panel-plugin"]')
+    lifecycle.disable.mockResolvedValueOnce(undefined)
+    listMock.mockResolvedValueOnce([{ ...panelPlugin(), enabled: false, processState: "stopped" }])
+    const providerError = new Error("刷新模型失败")
+    vi.mocked(syncPluginProviders).mockRejectedValueOnce(providerError)
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {})
+    await clickButton(findButton(card, "停用"))
+    expect(lifecycle.disable).toHaveBeenCalledExactlyOnceWith("panel-plugin")
+    expect(buttonLabels(card)).toContain("启用")
+    expect(warnings).toHaveBeenCalledWith(expect.stringContaining("同步 provider 失败"), providerError)
+    expect(syncPluginTools).toHaveBeenCalledOnce()
+    expect(syncPluginHooks).toHaveBeenCalledOnce()
+
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal("confirm", confirm)
+    await clickButton(findButton(card, "卸载"))
+    expect(uninstallMock).not.toHaveBeenCalled()
+    uninstallMock.mockResolvedValueOnce(undefined)
+    listMock.mockResolvedValueOnce([])
+    await clickButton(findButton(card, "卸载"))
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("数据会保留"))
+    expect(uninstallMock).toHaveBeenCalledExactlyOnceWith("panel-plugin", false)
+    expect(host().querySelector('[data-plugin-id="panel-plugin"]')).toBeNull()
   })
 })
 

@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest"
 import { extractJsonArrayCandidate, extractJsonObjectCandidate, parseLlmJsonArray, parseLlmJsonObject } from "./llm-json"
 
+it("保留字符串里的反引号，兼容裸 JSON 和模型围栏", () => {
+  const samples = [{ note: '先写 ```，再加上 "标题"。', details: ['```json', '\\', '[]'] }]
+  const serialize = (value: unknown) => JSON.stringify(value)
+  const wrap = (text: string) => `结果如下\r\n\`\`\`json\r\n${text}\r\n\`\`\`\r\n已完成。`
+  for (const format of [serialize, (value: unknown) => wrap(serialize(value)), (value: unknown) => `\`\`\`json ${serialize(value)}\`\`\``]) {
+    expect(parseLlmJsonObject(format(samples[0]))).toEqual(samples[0])
+    expect(parseLlmJsonArray(format(samples))).toEqual(samples)
+  }
+})
+
 describe("llm-json", () => {
   it("提取 fence 内配平的 JSON object", () => {
     const raw = '说明如下：\n```json\n{"name":"顾司玥","description":"女主"}\n```\n完'

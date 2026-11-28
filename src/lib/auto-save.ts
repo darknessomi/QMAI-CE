@@ -8,6 +8,7 @@ import { getMigrationView } from "./novel-migration"
 let reviewTimer: ReturnType<typeof setTimeout> | null = null
 let chatTimer: ReturnType<typeof setTimeout> | null = null
 let periodicTimer: ReturnType<typeof setInterval> | null = null
+let unsubscribeStores: (() => void) | null = null
 
 /** 兜底保存间隔：30 秒 */
 const PERIODIC_SAVE_INTERVAL_MS = 30_000
@@ -36,7 +37,8 @@ export async function flushQueuedReviewBeforeMigration(projectPath: string): Pro
 }
 
 export function setupAutoSave(): void {
-  useReviewStore.subscribe(() => {
+  if (unsubscribeStores) return
+  const unsubscribeReview = useReviewStore.subscribe(() => {
     if (reviewTimer) clearTimeout(reviewTimer)
     reviewTimer = setTimeout(() => {
       reviewTimer = null
@@ -49,11 +51,14 @@ export function setupAutoSave(): void {
     }, 1000)
   })
 
-  useChatStore.subscribe(() => {
+  const unsubscribeChat = useChatStore.subscribe(() => {
+    if (chatTimer !== null) {
+      clearTimeout(chatTimer)
+      chatTimer = null
+    }
     const state = useChatStore.getState()
     // 正在流式生成时不保存，避免保存不完整的数据
     if (Object.keys(state.streamingContents).length > 0) return
-    if (chatTimer) clearTimeout(chatTimer)
     chatTimer = setTimeout(() => {
       chatTimer = null
       if (getMigrationView()?.ioFrozen) return
@@ -67,6 +72,10 @@ export function setupAutoSave(): void {
     }, 2000)
   })
 
+  unsubscribeStores = () => {
+    unsubscribeReview()
+    unsubscribeChat()
+  }
   // 定期兜底保存，防止变更触发保存因各种原因未执行
   periodicTimer = setInterval(doPeriodicSave, PERIODIC_SAVE_INTERVAL_MS)
 }
@@ -75,6 +84,8 @@ export function setupAutoSave(): void {
  * 清理所有定时器。在应用卸载或需要重置时调用。
  */
 export function teardownAutoSave(): void {
+  unsubscribeStores?.()
+  unsubscribeStores = null
   if (reviewTimer) { clearTimeout(reviewTimer); reviewTimer = null }
   if (chatTimer) { clearTimeout(chatTimer); chatTimer = null }
   if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null }

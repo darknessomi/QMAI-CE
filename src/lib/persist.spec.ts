@@ -17,8 +17,9 @@ vi.mock("@/lib/context-hub/context-hub", () => ({
   getContextHub: contextHubMocks.getContextHub,
 }))
 
-import { loadChatHistory, saveChatHistory } from "./persist"
+import { loadChatHistory, loadReviewItems, saveChatHistory, saveReviewItems } from "./persist"
 import type { ContextHubSnapshotRef } from "@/lib/context-hub/types"
+import type { ReviewItem } from "@/stores/review-store"
 
 describe("chat context summary persistence", () => {
   beforeEach(() => {
@@ -46,6 +47,61 @@ describe("chat context summary persistence", () => {
     const manifestCall = fsMocks.writeFile.mock.calls.find(([path]) => path.endsWith("/.qmai/conversations.json"))
     expect(manifestCall).toBeDefined()
     expect(JSON.parse(manifestCall![1]).conversations[0].contextSummary).toEqual(contextSummary)
+  })
+
+  it("迁移旧版平铺会话，保留顺序和时间，并从损坏文件恢复为空列表", async () => {
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      const legacy = [
+        { id: "first", timestamp: 10, role: "user", content: "何时开航？" },
+        { id: "last", timestamp: 21, role: "assistant", content: "渡船八点开航。" },
+      ]
+      fsMocks.readFile.mockRejectedValueOnce(new Error("旧书没有会话清单")).mockResolvedValueOnce(JSON.stringify(legacy))
+      const loaded = await loadChatHistory("E:/Legacy")
+      expect(loaded.conversations).toEqual([expect.objectContaining({ id: "default", createdAt: 10, updatedAt: 21 })])
+      expect(loaded.messages).toEqual(legacy.map(message => expect.objectContaining({ ...message, conversationId: "default" })))
+      expect(loaded.runStates).toEqual({})
+
+      for (const oldFile of ["false", "截断的 JSON"]) {
+        fsMocks.readFile.mockRejectedValueOnce(new Error("缺少清单")).mockResolvedValueOnce(oldFile)
+        expect(await loadChatHistory("E:/Legacy")).toEqual({ conversations: [], messages: [], runStates: {} })
+      }
+      expect(warnings).toHaveBeenCalledWith("persist: 聊天历史数据格式无效")
+    } finally {
+      warnings.mockRestore()
+    }
+  })
+
+  it("审阅写入暂时失败时按退避重试，全部失败也会释放同一项目的写入锁", async () => {
+    vi.useFakeTimers()
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const path = "E:/Novel/.qmai/review.json"
+    const items: ReviewItem[] = [{
+      id: "review", type: "suggestion", title: "校对港口地名", description: "核对上一章", options: [], resolved: false, createdAt: 1,
+    }]
+    try {
+      const failure = new Error("本次写入被锁")
+      fsMocks.writeFile.mockRejectedValue(failure)
+      const rejected = expect(saveReviewItems("E:/Novel", items)).rejects.toBe(failure)
+      await vi.advanceTimersByTimeAsync(500 + 1000 + 2000)
+      await rejected
+      expect(fsMocks.writeFile).toHaveBeenCalledTimes(4)
+      expect(warnings).toHaveBeenCalledTimes(3)
+
+      fsMocks.writeFile.mockResolvedValueOnce(undefined)
+      await saveReviewItems("E:/Novel", items)
+      expect(fsMocks.writeFile).toHaveBeenLastCalledWith(path, JSON.stringify(items, null, 2))
+      fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(items)).mockResolvedValueOnce("{}").mockResolvedValueOnce("{")
+      expect(await loadReviewItems("E:/Novel")).toEqual(items)
+      expect(await loadReviewItems("E:/Novel")).toEqual([])
+      expect(await loadReviewItems("E:/Novel")).toEqual([])
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining("reviewItems"), expect.any(Error))
+    } finally {
+      vi.useRealTimers()
+      warnings.mockRestore()
+      errors.mockRestore()
+    }
   })
 
   it("migrates a legacy string summary while loading", async () => {

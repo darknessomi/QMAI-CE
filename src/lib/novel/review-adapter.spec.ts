@@ -488,6 +488,62 @@ describe("review-adapter staged review", () => {
     parts.forEach((part, index) => expect(seen[index]).toContain(part))
   })
 
+  it("分段不拆开表情字符，角色审稿按正文顺序合并各段结果", async () => {
+    const firstPart = "灯".repeat(11_999)
+    const thinking = vi.fn()
+    streamChatMock.mockImplementation(async (_config, messages, callbacks) => {
+      const prompt = String(messages.at(-1)?.content)
+      if (prompt.includes("【第1段/共2段】")) {
+        expect(prompt).toContain(firstPart)
+        expect(prompt).not.toContain("🛶")
+        callbacks.onReasoningToken("核对线索")
+        callbacks.onToken('[{"severity":"info","type":"character","message":"保留角色设定"}]')
+      } else {
+        expect(prompt).toContain("【第2段/共2段】\n🛶抵达渡口")
+        callbacks.onToken('[{"severity":"critical","message":"检查渡口信息"}]')
+      }
+      callbacks.onDone()
+    })
+
+    await expect(reviewChapter("E:/Novel", `${firstPart}🛶抵达渡口`, 8, {
+      contextPack, characterOnly: true, onThinking: thinking, throwOnFailure: true,
+    })).resolves.toEqual([
+      { severity: "info", type: "character", message: "保留角色设定", evidence: "", relatedMemory: "", suggestion: "" },
+      { severity: "warning", type: "unknown", message: "检查渡口信息", evidence: "", relatedMemory: "", suggestion: "" },
+    ])
+    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(thinking).toHaveBeenLastCalledWith(expect.stringContaining("角色一致性审查（第2/2段）"))
+    expect(thinking.mock.lastCall?.[0]).toContain("角色一致性审查（第1/2段）\n核对线索")
+  })
+
+  it.each([true, false])("对传输拒绝最多重试两次（最后一次恢复：%s）", async (recovers) => {
+    const failure = new Error("模拟网络断开")
+    const thinking = vi.fn()
+    streamChatMock.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+    if (recovers) {
+      streamChatMock.mockImplementationOnce(async (_config, _messages, callbacks) => {
+        callbacks.onToken("[]")
+        callbacks.onDone()
+      })
+    } else {
+      streamChatMock.mockRejectedValueOnce(failure)
+    }
+
+    vi.useFakeTimers()
+    try {
+      const run = reviewChapter("E:/Novel", "渡船返回岸边。", 8, {
+        contextPack, onThinking: thinking, throwOnFailure: true,
+      })
+      const result = recovers ? expect(run).resolves.toEqual([]) : expect(run).rejects.toBe(failure)
+      await vi.advanceTimersByTimeAsync(4_000)
+      await result
+      expect(streamChatMock).toHaveBeenCalledTimes(3)
+      expect(thinking.mock.calls.filter(([message]) => String(message).includes("网络波动，正在重试"))).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("审稿窗口小于写作前缀时重新组包，并为每段保留输出空间", async () => {
     const originalWindow = llmConfig.maxContextSize
     llmConfig.maxContextSize = 16_384

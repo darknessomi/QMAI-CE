@@ -1662,6 +1662,76 @@ pub async fn cursor_proxy_stop(state: State<'_, CursorProxyState>) -> Result<(),
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn proxy_status_reports_loopback_health_and_stop_clears_managed_process() {
+        use tauri::{test, Manager};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for response in ["200 OK", "503 Service Unavailable"] {
+                let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut first_line = String::new();
+                stream.read_line(&mut first_line).await.unwrap();
+                assert_eq!(first_line.trim_end(), "GET /health HTTP/1.1");
+                let mut header = String::new();
+                loop {
+                    if stream.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                    header.clear();
+                }
+                let response = format!(
+                    "HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let app = test::mock_builder()
+            .manage(CursorProxyState::default())
+            .build(test::mock_context(test::noop_assets()))
+            .unwrap();
+        let state = app.state::<CursorProxyState>();
+        let base = base_url_for_port(port);
+        let process = Command::new("node")
+            .args(["-e", "setInterval(() => {}, 60000)"])
+            .env_remove("NODE_OPTIONS")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        {
+            let mut managed = state.managed.lock().await;
+            managed.base_url = Some(format!(" {base}/v1/ "));
+            managed.child = Some(process);
+            managed.launch_fingerprint = Some("fixture".into());
+        }
+
+        let healthy = cursor_proxy_status(state.clone()).await.unwrap();
+        assert!(healthy.healthy && healthy.managed);
+        assert_eq!(healthy.base_url, base);
+        assert!(healthy.error.is_none());
+        let unavailable = cursor_proxy_status(state.clone()).await.unwrap();
+        assert!(!unavailable.healthy && unavailable.managed);
+        assert_eq!(
+            unavailable.error.as_deref(),
+            Some("cursor-api-proxy is not reachable")
+        );
+        server.await.unwrap();
+
+        cursor_proxy_stop(state.clone()).await.unwrap();
+        cursor_proxy_stop(state.clone()).await.unwrap();
+        let managed = state.managed.lock().await;
+        assert!(managed.base_url.is_none());
+        assert!(managed.child.is_none());
+        assert!(managed.launch_fingerprint.is_none());
+    }
+
     fn acp_cleanup_test_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("qmai-acp-cleanup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("acp-sessions")).unwrap();

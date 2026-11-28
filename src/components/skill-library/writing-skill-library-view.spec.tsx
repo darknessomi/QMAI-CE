@@ -10,13 +10,17 @@ import { WritingSkillLibrarySidebarPanel, WritingSkillLibraryView } from "./writ
 
 const readFileMock = vi.hoisted(() => vi.fn())
 const writeFileAtomicMock = vi.hoisted(() => vi.fn())
+const writeFile = vi.hoisted(() => vi.fn())
+const dialog = vi.hoisted(() => ({ open: vi.fn(), save: vi.fn() }))
 const joinMock = vi.hoisted(() => vi.fn(async (...parts: string[]) => parts.join("/")))
 let savedConfigContent = ""
 
 vi.mock("@/commands/fs", () => ({
   readFile: readFileMock,
   writeFileAtomic: writeFileAtomicMock,
+  writeFile,
 }))
+vi.mock("@tauri-apps/plugin-dialog", () => dialog)
 
 vi.mock("@tauri-apps/api/path", () => ({
   join: joinMock,
@@ -79,6 +83,9 @@ async function click(button: HTMLElement | null) {
 describe("WritingSkillLibraryView", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    dialog.open.mockReset().mockResolvedValue(null)
+    dialog.save.mockReset().mockResolvedValue(null)
+    writeFile.mockReset().mockResolvedValue(undefined)
     savedConfigContent = ""
     readFileMock.mockImplementation(async () => {
       if (savedConfigContent) return savedConfigContent
@@ -182,5 +189,152 @@ describe("WritingSkillLibraryView", () => {
 
     confirmSpy.mockRestore()
     cleanup(root, container)
+  })
+
+  it("拒绝损坏的导入文件，导入 Markdown 后可导出完整配置", async () => {
+    const { container, root } = await renderLibrary()
+    const action = (label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === label) ?? null
+    try {
+      dialog.open.mockResolvedValueOnce("C:/fixtures/损坏.json")
+      readFileMock.mockResolvedValueOnce("{")
+      await click(action("导入"))
+      expect(container.textContent).toContain("JSON 文件格式不正确")
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+      dialog.open.mockResolvedValueOnce("C:/fixtures/渡口节奏.md")
+      readFileMock.mockResolvedValueOnce("每个场景交接前安排一个悬念。")
+      await click(action("导入"))
+      const imported = JSON.parse(savedConfigContent)
+      expect(imported.skills.find((item: { id: string }) => item.id === imported.selectedSkillId)).toMatchObject({
+        name: "渡口节奏", content: "每个场景交接前安排一个悬念。", source: "uploaded",
+      })
+      dialog.save.mockResolvedValueOnce("C:/fixtures/导出的规则.json")
+      await click(action("导出"))
+      expect(dialog.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "渡口节奏.json" }))
+      expect(writeFile).toHaveBeenCalledWith("C:/fixtures/导出的规则.json", expect.stringContaining("每个场景交接前安排一个悬念。"))
+      expect(container.textContent).toContain("导出成功")
+    } finally {
+      cleanup(root, container)
+    }
+  })
+
+  it("在指定分类导入 JSON，重命名并删除分类后保留导入的技能", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const { container, root } = await renderLibrary()
+    const sidebar = container.querySelector('[data-testid="writing-skill-library-sidebar"]')!
+    const action = (label: string, scope: ParentNode = sidebar) => [...scope.querySelectorAll("button")]
+      .find(item => item.title === label || item.textContent?.trim() === label) ?? null
+    const row = (label: string) => [...sidebar.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find(item => item.querySelector("span")?.textContent === label) ?? null
+    const press = (element: HTMLElement, key: string) => act(async () => {
+      element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }))
+    })
+    try {
+      await click(action("+ 新建分类"))
+      let editor = sidebar.querySelector<HTMLInputElement>('input[placeholder="输入分类名称"]')!
+      await press(editor, "Enter")
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+      await click(action("+ 新建分类"))
+      editor = sidebar.querySelector<HTMLInputElement>('input[placeholder="输入分类名称"]')!
+      await setInputValue(editor, " 渡口资料 ")
+      await press(editor, "Enter")
+      const category = JSON.parse(savedConfigContent).categories.find((item: { name: string }) => item.name === "渡口资料")
+      expect(category).toMatchObject({ id: expect.any(String), name: "渡口资料" })
+
+      await press(row("渡口资料")!, " ")
+      expect(sidebar.textContent).toContain("还没有写作 Skill")
+      dialog.open.mockResolvedValueOnce("C:\\fixtures\\渡河路线.JSON")
+      readFileMock.mockResolvedValueOnce(JSON.stringify({ name: "渡河路线", content: "由东岸上船。", tags: ["航运"] }))
+      await click(action("导入"))
+      const imported = JSON.parse(savedConfigContent)
+      const skillId = imported.selectedSkillId
+      expect(imported.skills.find((item: { id: string }) => item.id === skillId)).toMatchObject({
+        name: "渡河路线", content: "由东岸上船。", tags: ["航运"], categoryId: category.id,
+      })
+      await click(action("重命名", row("渡口资料")!))
+      const rename = sidebar.querySelector<HTMLInputElement>('input[type="text"]')!
+      await setInputValue(rename, "港口资料")
+      await press(rename, "Enter")
+      expect(JSON.parse(savedConfigContent).categories).toContainEqual(expect.objectContaining({ id: category.id, name: "港口资料" }))
+
+      await click(action("删除", row("港口资料")!))
+      expect(row("港口资料")).not.toBeNull()
+      await click(action("删除", row("港口资料")!))
+      expect(row("港口资料")).toBeNull()
+      const afterDelete = JSON.parse(savedConfigContent)
+      expect(afterDelete.categories).not.toContainEqual(expect.objectContaining({ id: category.id }))
+      expect(afterDelete.skills.find((item: { id: string }) => item.id === skillId)).toMatchObject({
+        content: "由东岸上船。", categoryId: "",
+      })
+      await press(row("未分类")!, "Enter")
+      expect(row("渡河路线")).not.toBeNull()
+      await press(row("最近使用")!, "Enter")
+      expect(row("渡河路线")).not.toBeNull()
+      await press(row("渡河路线")!, "Enter")
+      expect(useWikiStore.getState().selectedWritingSkillLibrarySkillId).toBe(skillId)
+    } finally {
+      confirm.mockRestore()
+      cleanup(root, container)
+    }
+  })
+
+  it("导入取消、文件读取失败或配置保存失败时保留原技能", async () => {
+    const { container, root } = await renderLibrary()
+    const action = [...container.querySelectorAll("button")].find(item => item.textContent?.trim() === "导入")!
+    const previous = useWikiStore.getState().selectedWritingSkillLibrarySkillId
+    try {
+      await click(action)
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+      dialog.open.mockResolvedValueOnce("C:/fixtures/读不到.md")
+      readFileMock.mockRejectedValueOnce(new Error("读取失败"))
+      await click(action)
+      expect(container.textContent).toContain("导入失败")
+      expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+      dialog.open.mockResolvedValueOnce("C:/fixtures/待保存.md")
+      readFileMock.mockResolvedValueOnce("从东岸绕行。")
+      writeFileAtomicMock.mockRejectedValueOnce(new Error("配置目录不可写"))
+      await click(action)
+      expect(container.textContent).toContain("写作 Skill 保存失败")
+      expect(useWikiStore.getState().selectedWritingSkillLibrarySkillId).toBe(previous)
+      expect(savedConfigContent).toBe("")
+    } finally {
+      cleanup(root, container)
+    }
+  })
+
+  it("链接技能可刷新只读正文，标签支持去重与移除后保存", async () => {
+    const linkedPath = "C:/fixtures/城门.md"
+    let linkedBody = "初始外部规则"
+    savedConfigContent = JSON.stringify({
+      version: 1, selectedSkillId: "linked-castle",
+      skills: [{
+        id: "linked-castle", name: "城门规则", description: "沿用原始外部规则", source: "linked", linkedPath,
+        tags: ["保留项", "移除项"], kind: ["structure"], stages: ["drafting"], modes: ["standard"],
+      }],
+    })
+    readFileMock.mockImplementation(async (path: string) => path === linkedPath ? linkedBody : savedConfigContent)
+    const { container, root } = await renderLibrary()
+    try {
+      const body = container.querySelector<HTMLTextAreaElement>("textarea[readonly]")!
+      expect(body.value).toBe("初始外部规则")
+      linkedBody = "外部规则已更新"
+      const reload = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "重新读取")!
+      await click(reload)
+      expect(body.value).toBe("外部规则已更新")
+
+      const tag = container.querySelector<HTMLInputElement>('input[placeholder="输入标签后按回车添加"]')!
+      for (const value of ["新标签", "保留项"]) {
+        await setInputValue(tag, value)
+        await act(async () => tag.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+      }
+      const remove = [...container.querySelectorAll("button")].find((item) => item.parentElement?.textContent?.trim() === "移除项×")!
+      await click(remove)
+      await click(container.querySelector('[data-testid="writing-skill-save-button"]'))
+      const saved = JSON.parse(savedConfigContent).skills.find((item: { id: string }) => item.id === "linked-castle")
+      expect(saved).toMatchObject({ source: "linked", linkedPath, tags: ["保留项", "新标签"] })
+    } finally {
+      cleanup(root, container)
+    }
   })
 })

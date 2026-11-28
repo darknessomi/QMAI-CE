@@ -13,7 +13,7 @@ use std::time::Duration;
 use md5::{Digest, Md5};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Runtime, State};
 use walkdir::WalkDir;
 
 use crate::panic_guard::run_guarded;
@@ -187,7 +187,7 @@ fn normalize_source_watch_config(config: Option<SourceWatchConfig>) -> SourceWat
 
 type EventEmitter = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-fn make_event_emitter(app: AppHandle) -> EventEmitter {
+fn make_event_emitter<R: Runtime>(app: AppHandle<R>) -> EventEmitter {
     Box::new(move |event: &str, payload: &str| {
         let _ = app.emit(event, payload);
     })
@@ -239,8 +239,8 @@ fn do_ignore_file_change_task(
 }
 
 #[tauri::command]
-pub fn start_project_file_watcher(
-    app: AppHandle,
+pub fn start_project_file_watcher<R: Runtime>(
+    app: AppHandle<R>,
     state: State<FileSyncState>,
     project_id: String,
     project_path: String,
@@ -261,8 +261,8 @@ pub fn stop_project_file_watcher(state: State<FileSyncState>) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn rescan_project_files(
-    app: AppHandle,
+pub fn rescan_project_files<R: Runtime>(
+    app: AppHandle<R>,
     project_id: String,
     project_path: String,
     source_watch_config: Option<SourceWatchConfig>,
@@ -277,8 +277,8 @@ pub fn get_file_change_queue(project_path: String) -> Result<FileChangeQueue, St
 }
 
 #[tauri::command]
-pub fn retry_file_change_task(
-    app: AppHandle,
+pub fn retry_file_change_task<R: Runtime>(
+    app: AppHandle<R>,
     project_id: String,
     project_path: String,
     task_id: String,
@@ -288,8 +288,8 @@ pub fn retry_file_change_task(
 }
 
 #[tauri::command]
-pub fn ignore_file_change_task(
-    app: AppHandle,
+pub fn ignore_file_change_task<R: Runtime>(
+    app: AppHandle<R>,
     project_id: String,
     project_path: String,
     task_id: String,
@@ -1114,6 +1114,52 @@ fn is_app_write_ignored(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::{test, Listener, Manager};
+
+    #[test]
+    fn retired_file_watcher_commands_leave_old_project_metadata_untouched() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path();
+        let project_path = path.to_str().unwrap().to_owned();
+        fs::create_dir(path.join(".qmai")).unwrap();
+        let old_queue = r#"{"version":1,"tasks":[{"id":"old-request"}]}"#;
+        let old_snapshot = r#"{"version":1,"files":{"raw/sources/old.md":{"size":4}}}"#;
+        fs::write(path.join(QUEUE_FILE), old_queue).unwrap();
+        fs::write(path.join(SNAPSHOT_FILE), old_snapshot).unwrap();
+
+        let app = test::mock_builder()
+            .manage(FileSyncState::default())
+            .build(test::mock_context(test::noop_assets()))
+            .unwrap();
+        let handle = app.handle();
+        let emitted = Arc::new(AtomicBool::new(false));
+        for name in [EVENT_QUEUE_UPDATED, EVENT_CHANGED] {
+            let emitted = emitted.clone();
+            handle.listen(name, move |_| emitted.store(true, Ordering::SeqCst));
+        }
+
+        let queue = start_project_file_watcher(
+            handle.clone(),
+            app.state::<FileSyncState>(),
+            "legacy".into(),
+            project_path.clone(),
+            Some(SourceWatchConfig::default()),
+        )
+        .unwrap();
+        assert!(queue.tasks.is_empty());
+        let rescan = rescan_project_files(handle.clone(), "legacy".into(), project_path.clone(), None).unwrap();
+        assert!(rescan.queue.tasks.is_empty() && rescan.changed_tasks.is_empty());
+        assert!(get_file_change_queue(project_path.clone()).unwrap().tasks.is_empty());
+        assert!(retry_file_change_task(handle.clone(), "legacy".into(), project_path.clone(), "old-request".into())
+            .unwrap().tasks.is_empty());
+        assert!(ignore_file_change_task(handle.clone(), "legacy".into(), project_path, "old-request".into())
+            .unwrap().tasks.is_empty());
+        stop_project_file_watcher(app.state::<FileSyncState>()).unwrap();
+
+        assert!(!emitted.load(Ordering::SeqCst));
+        assert_eq!(fs::read_to_string(path.join(QUEUE_FILE)).unwrap(), old_queue);
+        assert_eq!(fs::read_to_string(path.join(SNAPSHOT_FILE)).unwrap(), old_snapshot);
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let stamp = std::time::SystemTime::now()

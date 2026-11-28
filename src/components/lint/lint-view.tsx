@@ -294,8 +294,9 @@ export function LintView() {
     }
   }
 
-  const warnings = results.filter((r) => r.severity === "warning")
-  const infos = results.filter((r) => r.severity === "info")
+  const indexedResults = results.map((result, index) => ({ result, index }))
+  const warnings = indexedResults.filter(({ result }) => result.severity === "warning")
+  const infos = indexedResults.filter(({ result }) => result.severity === "info")
 
   return (
     <div className="flex h-full flex-col">
@@ -353,12 +354,12 @@ export function LintView() {
             {warnings.length > 0 && (
               <SectionHeader icon={AlertTriangle} label={t("lint.warnings")} count={warnings.length} color="text-amber-500" t={t} />
             )}
-            {warnings.map((result, i) => (
+            {warnings.map(({ result, index }) => (
               <LintCard
-                key={`warn-${i}`}
+                key={`warn-${index}`}
                 result={result}
-                index={i}
-                fixing={fixingId === `${result.type}-${i}`}
+                index={index}
+                fixing={fixingId === `${result.type}-${index}`}
                 onOpenPage={handleOpenPage}
                 onFix={handleFix}
                 onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined}
@@ -369,22 +370,19 @@ export function LintView() {
             {infos.length > 0 && (
               <SectionHeader icon={Info} label={t("lint.info")} count={infos.length} color="text-blue-500" t={t} />
             )}
-            {infos.map((result, i) => {
-              const realIndex = warnings.length + i
-              return (
-                <LintCard
-                  key={`info-${i}`}
-                  result={result}
-                  index={realIndex}
-                  fixing={fixingId === `${result.type}-${realIndex}`}
-                  onOpenPage={handleOpenPage}
-                  onFix={handleFix}
-                  onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined}
-                  typeConfig={typeConfig}
-                  t={t}
-                />
-              )
-            })}
+            {infos.map(({ result, index }) => (
+              <LintCard
+                key={`info-${index}`}
+                result={result}
+                index={index}
+                fixing={fixingId === `${result.type}-${index}`}
+                onOpenPage={handleOpenPage}
+                onFix={handleFix}
+                onDelete={result.type === "orphan" ? handleDeleteOrphan : undefined}
+                typeConfig={typeConfig}
+                t={t}
+              />
+            ))}
           </div>
         )}
         {novelMode && history.length > 0 && (
