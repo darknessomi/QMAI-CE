@@ -1,24 +1,16 @@
 # === 构建产物 ===
 dist/
-# 打包前自动备份的前端产物（dist-backup-<时间戳>）。
-# 只写 `dist/` 挡不住它：`dist/` 只匹配精确叫 dist 的目录，
-# 于是一次 `git add -A` 就把 330 个 hashed 资源文件整个提交进了版本库。
+# 打包前的前端产物备份
 dist-backup-*/
 dist-uitest/
 dist-default/
 release-portable/
 release-portable-*/
-release-portable-backup/
-release-github/
 src-tauri/target/
-# 动效安装壳（已停用）若重新编译会产生自己的 target，不进版本库
-src-installer/shell/target/
 # WebView2 运行时数据目录：含 Cookies、Login Data、History 等浏览器数据，
 # 属于本机运行时缓存，绝不能进版本库
 *.WebView2/
 *.tsbuildinfo
-.env
-.env.*
 *.zip
 *.7z
 *.rar
@@ -35,63 +27,39 @@ yarn-error.log*
 # === 更新日志（仅本地）===
 /GenxinLOG/
 
-# === 测试源码 ===
-# 测试与 test helpers 必须纳入版本控制，不在此忽略。
+# === 测试产物 ===
 /coverage/
 *.profraw
-
-# === 根目录文档（仅本地保留）===
-/PDD.MD
-/QM-QUAI.md
-/soul.md
-/ter
-/_fix_encoding.py
-de-ai-skill.md
-
-# === 中文命名文档/临时文件 ===
-diff_chapter.txt
-qmai-backup-*.zip
-QMaiWrite_*.zip
 
 # === 第三方工具/临时目录 ===
 .reasonix/
 reasonix.toml
 QMdelete/
-tokenyouhua/
 .codegraph/
 
-# === 字体调研原始素材（仅本地保留，勿提交）===
-# 148 个文件 / 约 222MB：抓取到的许可全文、PDF 抽取文本、各字体发行包。
-# 调研**结论**已落在 docs/font-license-due-diligence.md（阶段 3/4 的输入），
-# 原始素材体积过大不适合进版本库，但阶段 3/4 还要用，故只忽略、不删除。
+# 字体调研原始素材与下载的发行包
 .font-research/
 
 # === IDE / 工具临时文件 ===
 .DS_Store
-.worktrees/
 .worktrees
+.claude/
 .superpowers/
 .tmp-*/
 .codex-temp/
-.codex-*.log
 .trae/
 .vscode/
 /.zed/
-# Agent 工具的工作目录（会反复自动重建，不进版本库）
-.claude/worktrees/
 .workbuddy/
-
 
 # === 开发调试产物（勿提交根目录）===
 /test-mocks-*-report.json
 typecheck-output.txt
 .dsh-vision-router/
 .tmp-outline-*.tsx
-/1.txt
 
-# 本地临时产物：截图预览与一次性演示页，不属于源码
+# 本地预览与临时文件
 /preview/
-/docs/map-demo/
 /temp/
 
 # === 密钥与本地数据（绝不能进版本库）===
@@ -99,7 +67,6 @@ typecheck-output.txt
 .dev.vars
 .dev.vars.*
 .wrangler/
-/analytics-worker/.wrangler/
 
 # Worker 本地备份与 D1 导出：含真实用户数据（uuid、IP 哈希），禁止上传
 /analytics-worker/backups/
@@ -111,11 +78,6 @@ typecheck-output.txt
 .env.*
 !.env.example
 
-# === 本地工作副本与 AI 工具目录 ===
-# .worktrees 是历史并行开发的副本，里面有重复旧源码（可能包含已废弃的、把
-# Secret 放客户端之类的旧实现），上传会把过期代码混进公开仓库。
-.worktrees/
-.claude/
 # 迁移工作程序的构建产物
 /src-tauri/migration/runtime/*
 !/src-tauri/migration/runtime/run.mjs
