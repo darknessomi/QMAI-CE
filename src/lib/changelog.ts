@@ -79,6 +79,20 @@ const FOUR_POINT_FIVE_ZERO_ZH: string[] = [
   "为会员用户提供更好的使用体验和额度管理能力。",
 ];
 
+const FOUR_POINT_EIGHT_FIVE_ZH: string[] = [
+  "本地 Cursor CLI 已切换到 Grok Build CLI。可在模型设置中拉取当前账号的模型，用于对话、章节写作和工具调用。",
+  "修复 Grok 把执行说明粘在章标题前的问题，生成后的章节可直接保存到章节库。",
+  "修复编辑保存、生成续跑、备份恢复、审稿和插件协议中的多项异常。",
+  "恢复推送到 main 时自动运行 macOS CI，并补齐前端、后端及 SDK 回归测试。",
+  "新增 SAG-Wiki 上游同步技能，帮助核对影响小说写作的上游改动。",
+];
+
+const FOUR_POINT_EIGHT_FIVE_CHANGELOG: ChangelogEntry = {
+  version: "4.8.5",
+  date: "2026-12-01",
+  highlights: { en: FOUR_POINT_EIGHT_FIVE_ZH, zh: FOUR_POINT_EIGHT_FIVE_ZH },
+};
+
 const FOUR_POINT_EIGHT_FOUR_ZH: string[] = [
   "续写时可检索并读取上一章草稿，写作上下文优先保留本章章纲和上一章正文，并按模型预算保留近期对话。",
   "长章审稿会按模型的上下文窗口分段检查全文，修复超长正文末尾漏审的问题。",
@@ -2319,6 +2333,8 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
    * 才是「当前版本发布说明」的取数口 —— 漏了这里，发布说明会退化成
    * 一行「QMAI x.y.z 发布版本」，scripts/release-notes.spec.mjs 会拦下来。
    */
+  if (version === FOUR_POINT_EIGHT_FIVE_CHANGELOG.version)
+    return [FOUR_POINT_EIGHT_FIVE_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_FOUR_CHANGELOG.version)
     return [FOUR_POINT_EIGHT_FOUR_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_THREE_CHANGELOG.version)
@@ -2530,6 +2546,7 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
 
 export function allChangelog(): ChangelogEntry[] {
   return [
+    FOUR_POINT_EIGHT_FIVE_CHANGELOG,
     FOUR_POINT_EIGHT_FOUR_CHANGELOG,
     FOUR_POINT_EIGHT_THREE_CHANGELOG,
     FOUR_POINT_EIGHT_TWO_CHANGELOG,
