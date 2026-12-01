@@ -1621,6 +1621,37 @@ describe("runDeepChapterGeneration", () => {
     expect(result.finalContent.length).toBeGreaterThan(500)
   })
 
+  it("delivers the Grok draft starting at its chapter heading in standard mode", async () => {
+    const deps = createDeps()
+    const chapter = `# 第3章 夜雨归人\n\n${chapterText("林澄提着油灯", 3000)}`
+    vi.mocked(deps.streamChat)
+      .mockImplementationOnce(async (_config, _messages, callbacks) => {
+        callbacks.onToken(taskBriefText())
+        callbacks.onDone()
+      })
+      .mockImplementationOnce(async (_config, _messages, callbacks) => {
+        callbacks.onToken(`先读青幕写作技能，再按任务书起草第3章正文。${chapter}`)
+        callbacks.onDone()
+      })
+    const delivered = vi.fn()
+
+    const result = await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "编写第三章",
+        chapterNumber: 3,
+        llmConfig: { ...llmConfig, provider: "cursor-cli", model: "grok-4.6" },
+        aiWorkflowMode: "standard",
+      },
+      { onFinalContent: delivered },
+      deps,
+    )
+
+    expect(result.draftContent).toBe(chapter)
+    expect(result.finalContent).toBe(chapter)
+    expect(delivered).toHaveBeenCalledWith(chapter)
+  })
+
   it("uses fast, standard, and strict workflow routes", async () => {
     const skippedCollect = vi.fn(async () => ({ markdown: "", searchedNames: [], notes: [] }))
     const fastDeps = { ...createDeps(), collectWritingEntityWebSearch: skippedCollect }

@@ -1,3 +1,4 @@
+import { stripChapterExecutionPreamble } from "./chapter-content-cleanup";
 import type { LlmConfig } from "@/stores/wiki-store";
 import {
   streamChat,
@@ -1141,7 +1142,7 @@ export async function runDeepChapterGeneration(
           generationRequestOverrides,
           cachePrefix,
           callbacks.onRequestTrace,
-        ),
+        ).then(stripChapterExecutionPreamble),
       (value) => {
         const chars = countChapterChars(value);
         return chars < lengthSpec.minChars
@@ -1190,7 +1191,7 @@ export async function runDeepChapterGeneration(
             generationRequestOverrides,
             cachePrefix,
             callbacks.onRequestTrace,
-          );
+          ).then(stripChapterExecutionPreamble);
           const expandedChars = countChapterChars(expanded);
           if (expandedChars < lengthSpec.minChars) {
             throw new ShortModelOutputError(

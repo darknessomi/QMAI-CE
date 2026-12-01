@@ -39,6 +39,17 @@ export function isPlausibleChapterTitleLine(line: string): boolean {
   return true
 }
 
+// Grok 有时把一句执行说明和 Markdown 章标题放在同一行。
+const CHAPTER_EXECUTION_PREAMBLE = /^\s*(?:(?:我(?:会|将)?先|先)(?:读(?:取)?|查看|查阅|加载|使用|应用|核对)|(?:我(?:会|将)|接下来)(?:按(?:照)?|根据))[^\n。！？#]{0,120}[。！？]\s*(?=#{1,6}\s*第\s*\d+\s*章)/u
+
+export function stripChapterExecutionPreamble(content: string): string {
+  const match = CHAPTER_EXECUTION_PREAMBLE.exec(content)
+  if (!match || !/(?:写作技能|任务书|写作要求|章纲)/.test(match[0])) return content
+  const chapter = content.slice(match[0].length)
+  const heading = chapter.split(/\r?\n/, 1)[0]
+  return isPlausibleChapterTitleLine(heading) ? chapter : content
+}
+
 /**
  * 从内容开头提取章节标题，并返回清理后的行数组和提取到的标题。
  * 标题格式：# 第X章 标题名 或 第X章 标题名
@@ -151,7 +162,7 @@ function cleanChapterContentCore(
   content: string,
   options: { dropTrailingOffer: boolean },
 ): CleanedChapterContent {
-  const withoutThoughtDump = stripThoughtDumpFromText(content)
+  const withoutThoughtDump = stripThoughtDumpFromText(stripChapterExecutionPreamble(content))
   const withoutThinking = stripThinkingBlocks(withoutThoughtDump).replace(/\r\n?/g, "\n")
   const withoutCitations = stripCitationSyntax(withoutThinking)
   // 标签先剥，否则「正文：」挡在前面会让章节标题识别不到。
@@ -211,7 +222,7 @@ export function cleanGeneratedChapterContentForDisplay(content: string): string 
   }
   if (!title) return body
   // 章节草稿要求首行是「# 第X章 标题」，按原样保留标题行的 Markdown 形态。
-  const originalTitleLine = content
+  const originalTitleLine = stripChapterExecutionPreamble(content)
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.replace(/^#{1,6}\s*/, "") === title)

@@ -53,6 +53,22 @@ describe("cleanGeneratedChapterContentWithTitle", () => {
   })
 })
 
+describe("章节标题前的执行说明", () => {
+  it.each(["", "\n\n"])("清理 Grok 输出并保留 Markdown 章标题（分隔符 %j）", (separator) => {
+    const output = `先读青幕写作技能，再按任务书起草第1章正文。${separator}# 第1章 停摆的铜钟\n\n林澄提着油灯。`
+    expect(cleanGeneratedChapterContentForDisplay(output)).toBe("# 第1章 停摆的铜钟\n\n林澄提着油灯。")
+    expect(cleanGeneratedChapterContentWithTitle(output)).toEqual({
+      title: "第1章 停摆的铜钟",
+      content: "林澄提着油灯。",
+    })
+  })
+
+  it("保留含类似句式的正文开场", () => {
+    const prose = "先查看钟楼的门，再翻看潮汐册。\n\n# 第1章 停摆的铜钟\n\n林澄提着油灯。"
+    expect(cleanGeneratedChapterContentForDisplay(prose)).toBe(prose)
+  })
+})
+
 describe("cleanGeneratedChapterContentForSave", () => {
   it.each([
     "# 第12章 夜雨归人\n\n正文内容。",
