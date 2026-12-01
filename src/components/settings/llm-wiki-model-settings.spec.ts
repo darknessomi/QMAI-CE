@@ -157,8 +157,8 @@ describe("QMAI model settings", () => {
       fallback,
     )
     expect(cursor.provider).toBe("cursor-cli")
-    expect(cursor.customEndpoint).toBe("http://127.0.0.1:8765/v1")
-    expect(cursor.model).toBe("composer-2.5-fast")
+    expect(cursor.customEndpoint).toBe("")
+    expect(cursor.model).toBe("default")
     expect(cursor.apiKey).toBe("")
 
     const cursorMapped = resolveConfig(
@@ -167,10 +167,6 @@ describe("QMAI model settings", () => {
       fallback,
     )
     expect(cursorMapped.model).toBe("cursor-grok-4.6-medium-fast")
-
-    const cursorProvider = getProviderConfig(cursor)
-    expect(cursorProvider.url).toBe("http://127.0.0.1:8765/v1/chat/completions")
-    expect(cursorProvider.headers.Authorization).toBe("Bearer unused")
   })
 
   it("has Chinese labels for the built-in model settings instead of placeholder question marks", () => {

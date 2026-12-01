@@ -1,5 +1,5 @@
 use super::local_cli_config::CLI_TEST_PROFILE;
-use super::{antigravity_acp, antigravity_agent, antigravity_cli, antigravity_search, claude_cli, codex_cli, cursor_cli};
+use super::{acp_proxy, acp_session, antigravity_cli, antigravity_search, claude_cli, codex_cli, grok_cli};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -129,114 +129,46 @@ switch (mode) {
 }
 "#;
 
-const CURSOR_FIXTURE: &str = r#"#!/usr/bin/env node
+const GROK_ACP_FIXTURE: &str = r#"#!/usr/bin/env node
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-assert.equal(process.env.CURSOR_API_KEY, undefined);
-assert.equal(process.env.CURSOR_AUTH_TOKEN, undefined);
-const mode = fs.readFileSync(path.join(__dirname, 'cursor-mode.txt'), 'utf8');
-switch (process.argv[2]) {
-  case '--version':
-    if (mode === 'failed') {
-      console.error('fixture is unavailable');
-      process.exitCode = 4;
-    } else if (mode === 'quiet-error') {
-      process.exitCode = 4;
-    } else if (mode !== 'silent') {
-      console[mode === 'stderr' ? 'error' : 'log']('1.0.1-fixture');
-    }
-    break;
-  case 'about':
-    assert.deepEqual(process.argv.slice(2), ['about', '--format', 'json']);
-    if (mode === 'failed') console.error('fixture catalog is unavailable');
-    else if (mode === 'quiet-error') process.exitCode = 4;
-    else console.log('fixture banner\n' + JSON.stringify({
-      cliVersion: '1.0.1-fixture', latestStatus: 'update_available', latestVersion: '1.0.2-fixture'
-    }));
-    break;
-  case 'update':
-    if (mode === 'failed') {
-      console.error('fixture update deferred');
-      process.exitCode = 4;
-    } else if (mode === 'quiet-error') {
-      process.exitCode = 4;
-    } else if (mode === 'wait') {
-      fs.writeFileSync(path.join(__dirname, 'cursor-update-started'), '');
-      const timeout = setTimeout(() => process.exit(4), 4000);
-      const waiting = setInterval(() => {
-        if (fs.existsSync(path.join(__dirname, 'cursor-update-release'))) {
-          clearTimeout(timeout);
-          clearInterval(waiting);
-          console.log('fixture update finished');
-        }
-      }, 15);
-    } else {
-      console.log('fixture update complete');
-      console.error('fixture update note');
-    }
-    break;
-  default:
-    assert.fail('Unexpected fixture command');
-}
-"#;
-
-const CURSOR_ACP_FIXTURE: &str = r#"#!/usr/bin/env node
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const readline = require('node:readline');
 const args = process.argv.slice(2);
-const root = process.env.QMAI_TEST_CLI_PROFILE;
-const config = path.join(root, '.cursor-api-proxy', 'qmai-agent');
-assert.equal(process.env.CURSOR_CONFIG_DIR, config);
-assert.equal(process.env.CURSOR_API_KEY, undefined);
-assert.equal(process.env.CURSOR_AUTH_TOKEN, undefined);
-assert.equal(JSON.parse(fs.readFileSync(path.join(config, 'cli-config.json'))).disableAutoUpdate, true);
-if (args[0] === '--trust') {
-  assert.ok(args.includes('--workspace'));
-  console.log('trusted fixture workspace');
-  process.exit(0);
-}
-assert.equal(fs.realpathSync(args[1]), process.cwd());
-assert.deepEqual(args.slice(2), ['acp', '--mode', 'ask']);
-const mode = fs.readFileSync(path.join(__dirname, 'catalog-mode.txt'), 'utf8');
+assert.deepEqual(args.slice(-2), ['agent', 'stdio']);
+assert.ok(args.includes('--no-auto-update'));
 let authenticated = false;
-const send = (id, result) => console.log(JSON.stringify({jsonrpc: '2.0', id, result}));
-const error = (id, message) => console.log(JSON.stringify({jsonrpc: '2.0', id, error: {message}}));
+let model = 'default';
 readline.createInterface({input: process.stdin}).on('line', line => {
   const {id, method, params} = JSON.parse(line);
+  const send = result => console.log(JSON.stringify({jsonrpc:'2.0', id, result}));
   switch (method) {
     case 'initialize':
-      assert.equal(params.protocolVersion, 1);
-      console.log('fixture banner\n');
-      send(99, {});
-      send(String(id), {protocolVersion: 1});
-      break;
+      return send({protocolVersion:1, authMethods:[{id:'cached_token'}]});
     case 'authenticate':
-      assert.equal(params.methodId, 'cursor_login');
+      assert.deepEqual(params, {methodId:'cached_token', _meta:{headless:true}});
       authenticated = true;
-      send(id, {});
-      break;
-    case 'cursor/list_available_models':
-      if (!authenticated) error(id, 'Authentication required');
-      else if (mode === 'legacy') error(id, 'Method not found');
-      else if (mode === 'unavailable') error(id, 'Fixture catalog unavailable');
-      else if (mode === 'empty' || mode === 'invalid') send(id, {models: []});
-      else send(id, {models: [
-        {value: 'family', name: ' Family ', configOptions: [{id: 'effort', currentValue: 'low', options: [{value: 'low'}, {value: 'high'}]}]},
-        {value: '', configOptions: []},
-        {value: 'obsolete-shape', configOptions: {}},
-      ]});
-      break;
+      return send({});
     case 'session/new':
-      assert.ok(['legacy', 'empty', 'invalid'].includes(mode));
       assert.equal(authenticated, true);
+      assert.equal(require("node:fs").realpathSync(params.cwd), process.cwd());
       assert.deepEqual(params.mcpServers, []);
-      send(id, {models: {availableModels: mode === 'invalid' ? [] : [{modelId: 'legacy-model'}, {modelId: '  '}, {}]}});
-      break;
+      return send({sessionId:'fixture', configOptions:[{id:'model',options:[{value:'default'},{value:'fixture-model'}]}]});
+    case 'session/set_config_option':
+      assert.deepEqual(params, {sessionId:'fixture',configId:'model',value:'fixture-model'});
+      model = params.value;
+      return send({});
+    case 'session/prompt':
+      assert.equal(model, 'fixture-model');
+      assert.equal(params.prompt[1].type, 'image');
+      for (const [sessionUpdate, text] of [['agent_thought_chunk','构思'],['agent_message_chunk','正文']]) {
+        console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate,content:{type:'text',text}}}}));
+      }
+      return send({stopReason:'end_turn',_meta:{usage:{totalTokens:9,inputTokens:5,outputTokens:4}}});
+    case 'session/close':
+      return send({});
+    case 'session/cancel':
+      return;
     default:
-      assert.fail('Unexpected Cursor fixture request');
+      assert.fail(method);
   }
 });
 "#;
@@ -341,34 +273,6 @@ readline.createInterface({input: process.stdin}).on('line', line => {
 });
 "#;
 
-#[cfg(target_os = "macos")]
-const CURSOR_PROXY_FIXTURE: &str = r#"
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const http = require('node:http');
-const root = process.env.QMAI_TEST_CLI_PROFILE;
-const workspace = path.join(root, '.cursor-api-proxy/qmai-workspace');
-const config = path.join(root, '.cursor-api-proxy/qmai-agent');
-assert.equal(process.env.CURSOR_BRIDGE_HOST, '127.0.0.1');
-assert.equal(process.env.CURSOR_BRIDGE_WORKSPACE, workspace);
-assert.equal(process.env.CURSOR_CONFIG_DIR, config);
-assert.equal(process.env.CURSOR_BRIDGE_USE_ACP, 'true');
-assert.equal(process.env.CURSOR_BRIDGE_MODE, 'ask');
-assert.equal(process.env.CURSOR_API_KEY, undefined);
-assert.ok(fs.statSync(process.env.CURSOR_AGENT_BIN).isFile());
-const calls = path.join(__dirname, 'proxy-starts.txt');
-http.createServer((request, response) => {
-  if (request.method === 'GET' && request.url === '/health') {
-    response.end('fixture ready');
-  } else {
-    response.writeHead(404).end();
-  }
-}).listen(Number(process.env.CURSOR_BRIDGE_PORT), '127.0.0.1', () => {
-  fs.appendFileSync(calls, process.pid + '\n');
-});
-"#;
-
 fn write_cli(root: &Path, name: &str, contents: &str) {
     let path = root.join(name);
     fs::write(&path, contents).unwrap();
@@ -411,16 +315,19 @@ async fn local_cli_transports_use_only_fixture_processes() {
     check_codex_runtime_events(&root).await;
     check_claude_stream(&root).await;
     check_agy_detection(&root).await;
-    for response in [
-        serde_json::to_value(cursor_cli::cursor_cli_detect().await.unwrap()).unwrap(),
-        serde_json::to_value(cursor_cli::cursor_cli_about().await.unwrap()).unwrap(),
-        serde_json::to_value(cursor_cli::cursor_cli_update().await.unwrap()).unwrap(),
-    ] {
-        assert!(response["version"].is_null());
-        assert!(response["error"].as_str().unwrap().contains("not found"));
-    }
-    write_cli(&root, "cursor-agent", CURSOR_FIXTURE);
-    check_cursor_update(&root).await;
+    // 单独安装旧版 Cursor 时也必须提示安装 Grok。
+    write_cli(&root, "cursor-agent", "#!/usr/bin/env node\nconsole.log('old agent');");
+    let missing = serde_json::to_value(grok_cli::grok_cli_detect().await).unwrap();
+    assert_eq!(missing["installed"], false);
+    write_cli(&root, "grok", r#"#!/usr/bin/env node
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') console.log('grok 2.0.6');
+else if (args === 'update --check --json') console.log(JSON.stringify({currentVersion:'2.0.6',latestVersion:'2.0.7',updateAvailable:true}));
+else if (args !== 'update') process.exitCode = 1;
+"#);
+    assert_eq!(serde_json::to_value(grok_cli::grok_cli_detect().await).unwrap()["version"], "grok 2.0.6");
+    assert_eq!(serde_json::to_value(grok_cli::grok_cli_check_update().await.unwrap()).unwrap()["updateAvailable"], true);
+    assert_eq!(grok_cli::grok_cli_update().await.unwrap(), "grok 2.0.6");
 }
 
 async fn check_agy_detection(root: &Path) {
@@ -439,65 +346,6 @@ async fn check_agy_detection(root: &Path) {
         assert_eq!(info["models"], json!([]));
         assert!(info["error"].as_str().unwrap().contains(message), "{info}");
     }
-}
-
-async fn check_cursor_update(root: &Path) {
-    for (mode, expected_version) in [
-        ("ready", "1.0.1-fixture"),
-        ("stderr", "1.0.1-fixture"),
-        ("silent", "cursor-agent"),
-        ("failed", ""),
-        ("quiet-error", ""),
-    ] {
-        fs::write(root.join("cursor-mode.txt"), mode).unwrap();
-        let detected =
-            serde_json::to_value(cursor_cli::cursor_cli_detect().await.unwrap()).unwrap();
-        assert_eq!(detected["installed"], true);
-        assert_eq!(
-            detected["path"],
-            root.join("cursor-agent").to_str().unwrap()
-        );
-        let about = serde_json::to_value(cursor_cli::cursor_cli_about().await.unwrap()).unwrap();
-        let update = serde_json::to_value(cursor_cli::cursor_cli_update().await.unwrap()).unwrap();
-        if mode == "failed" {
-            assert!(detected["version"].is_null());
-            assert_eq!(detected["error"], "fixture is unavailable");
-            assert!(about["version"].is_null());
-            assert_eq!(about["error"], "fixture catalog is unavailable");
-            assert_eq!(update["ok"], false);
-            assert_eq!(update["error"], "fixture update deferred");
-        } else if mode == "quiet-error" {
-            assert!(detected["error"].as_str().unwrap().contains("exited with"));
-            assert!(about["error"].as_str().unwrap().contains("returned no version"));
-            assert_eq!(update["ok"], false);
-            assert_eq!(update["error"], "`cursor-agent update` failed");
-        } else {
-            assert_eq!(detected["version"], expected_version);
-            assert!(detected["error"].is_null());
-            assert_eq!(about["latest_version"], "1.0.2-fixture");
-            assert_eq!(about["latest_status"], "update_available");
-            assert_eq!(update["ok"], true);
-            assert_eq!(update["version"], expected_version);
-            assert_eq!(
-                update["output"],
-                "fixture update complete\nfixture update note"
-            );
-        }
-    }
-    fs::write(root.join("cursor-mode.txt"), "wait").unwrap();
-    let first = tokio::spawn(cursor_cli::cursor_cli_update());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while !root.join("cursor-update-started").exists() {
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    }).await.unwrap();
-    let concurrent = serde_json::to_value(cursor_cli::cursor_cli_update().await.unwrap()).unwrap();
-    assert_eq!(concurrent["ok"], false);
-    assert_eq!(concurrent["error"], "cursor-agent update is already running");
-    fs::write(root.join("cursor-update-release"), "").unwrap();
-    let completed = serde_json::to_value(first.await.unwrap().unwrap()).unwrap();
-    assert_eq!(completed["ok"], true);
-    assert_eq!(completed["output"], "fixture update finished");
 }
 
 async fn check_codex_probe(root: &Path) {
@@ -661,15 +509,9 @@ async fn local_acp_commands_use_temporary_profiles_and_catalogs() {
     let Some(root) = std::env::var_os(FIXTURE_ROOT).map(PathBuf::from) else {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().canonicalize().unwrap();
-        write_cli(&root, "cursor-agent", CURSOR_ACP_FIXTURE);
         write_cli(&root, "agy", AGY_ACP_FIXTURE);
+        write_cli(&root, "grok", GROK_ACP_FIXTURE);
         let node = which::which("node").unwrap();
-        #[cfg(target_os = "macos")]
-        write_cli(
-            &root,
-            "cursor-api-proxy",
-            &format!("#!{}\n{CURSOR_PROXY_FIXTURE}", node.display()),
-        );
         let cli_path = std::env::join_paths([root.as_path(), node.parent().unwrap()]).unwrap();
         let profile = root.join("profile");
         fs::create_dir(&profile).unwrap();
@@ -682,7 +524,6 @@ async fn local_acp_commands_use_temporary_profiles_and_catalogs() {
             .env("PATH", cli_path)
             .env(FIXTURE_ROOT, &root)
             .env(CLI_TEST_PROFILE, &profile)
-            .env("CURSOR_API_PROXY_BIN", root.join("cursor-api-proxy"))
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .current_dir(&root)
             .output()
@@ -699,107 +540,51 @@ async fn local_acp_commands_use_temporary_profiles_and_catalogs() {
         super::local_cli_config::resolve_home_dir(),
         Some(root.join("profile"))
     );
-    check_cursor_acp_catalog(&root).await;
+    check_grok_completion().await;
     check_agy_completion().await;
     check_agy_web_search().await;
     check_agy_http_proxy().await;
-    #[cfg(target_os = "macos")]
-    check_cursor_proxy_lifecycle(&root).await;
 }
 
-#[cfg(target_os = "macos")]
-async fn check_cursor_proxy_lifecycle(root: &Path) {
-    let app = tauri::test::mock_builder()
-        .manage(cursor_cli::CursorProxyState::default())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+async fn check_grok_completion() {
+    assert_eq!(
+        acp_session::grok_cli_models().await.unwrap(),
+        ["default", "fixture-model"]
+    );
+    let proxy = acp_proxy::grok_agent_proxy_ensure().await.unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
         .unwrap();
-    let state = app.state::<cursor_cli::CursorProxyState>();
-    let ensure = |force| {
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            cursor_cli::cursor_proxy_ensure(state.clone(), Some(force)),
-        )
+    let endpoint = format!("{}/chat/completions", proxy.base_url);
+    let messages = json!([{"role":"user","content":[{"type":"text","text":"描述图片"},
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}]);
+    let send = |model| {
+        client
+            .post(&endpoint)
+            .bearer_auth(&proxy.token)
+            .json(&json!({"model":model,"stream":true,"messages":messages}))
     };
-    let initial = serde_json::to_value(ensure(false).await.unwrap().unwrap()).unwrap();
-    assert_eq!(initial["healthy"], true);
-    assert_eq!(initial["managed"], true);
-    let starts = || fs::read_to_string(root.join("proxy-starts.txt")).unwrap();
-    assert_eq!(starts().lines().count(), 1);
-    assert_eq!(serde_json::to_value(ensure(false).await.unwrap().unwrap()).unwrap(), initial);
-    assert_eq!(starts().lines().count(), 1);
-    let restarted = serde_json::to_value(ensure(true).await.unwrap().unwrap()).unwrap();
-    assert_eq!(restarted["healthy"], true);
-    let launches = starts();
-    let pids: Vec<_> = launches.lines().collect();
-    assert_eq!(pids.len(), 2);
-    assert_ne!(pids[0], pids[1]);
-    cursor_cli::cursor_proxy_stop(state.clone()).await.unwrap();
-    let status = serde_json::to_value(cursor_cli::cursor_proxy_status(state).await.unwrap()).unwrap();
-    assert_eq!(status["managed"], false);
-}
-
-async fn check_cursor_acp_catalog(root: &Path) {
-    let config = root.join("profile/.cursor-api-proxy/qmai-agent");
-    fs::write(root.join("catalog-mode.txt"), "legacy").unwrap();
-    let legacy = cursor_cli::cursor_cli_acp_models(Some(true)).await.unwrap();
-    assert_eq!(legacy.len(), 1);
-    assert_eq!(legacy[0].model_id, "legacy-model");
-    assert!(legacy[0].config_options.is_none());
-    assert!(config.join(".qmai-workspace-trusted").exists());
-    assert!(config.join("qmai-acp-models.json").is_file());
-    assert_eq!(
-        cursor_cli::cursor_cli_acp_models(None).await.unwrap(),
-        legacy
+    let stream = send("fixture-model")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        stream.contains("构思") && stream.contains("正文") && stream.contains("reasoning_content")
     );
-    fs::write(root.join("catalog-mode.txt"), "empty").unwrap();
-    assert_eq!(cursor_cli::cursor_cli_acp_models(Some(true)).await.unwrap(), legacy);
-    for (mode, error) in [("invalid", "未返回 availableModels"), ("unavailable", "Fixture catalog unavailable")] {
-        fs::write(root.join("catalog-mode.txt"), mode).unwrap();
-        assert!(cursor_cli::cursor_cli_acp_models(Some(true)).await.unwrap_err().contains(error));
-        assert_eq!(cursor_cli::cursor_cli_acp_models(None).await.unwrap(), legacy);
-    }
-
-    fs::write(root.join("catalog-mode.txt"), "parameterized").unwrap();
-    fs::write(
-        config.join("cli-config.json"),
-        r#"{"authInfo":{"authId":"fixture"}}"#,
-    )
-    .unwrap();
-    let models = cursor_cli::cursor_cli_acp_models(Some(true)).await.unwrap();
-    assert_eq!(models.len(), 1);
-    let model = &models[0];
-    assert_eq!(model.model_id, "family");
-    assert_eq!(model.name, "Family");
-    assert_eq!(
-        model.config_options.as_ref().unwrap()[0].options[1].value,
-        "high"
-    );
-    assert_eq!(
-        cursor_cli::cursor_cli_acp_models(None).await.unwrap(),
-        models
-    );
-
-    cursor_cli::cursor_cli_apply_acp_model(
-        model.model_id.clone(),
-        Some(false),
-        Some("high".into()),
-        Some("family-high".into()),
-    )
-    .await
-    .unwrap();
-    let settings: Value =
-        serde_json::from_slice(&fs::read(config.join("cli-config.json")).unwrap()).unwrap();
-    assert_eq!(
-        settings["selectedModel"],
-        json!({
-            "modelId": "family",
-            "parameters": [{"id": "effort", "value": "high"}, {"id": "fast", "value": "false"}],
-        })
-    );
-    assert_eq!(
-        fs::read_to_string(config.join("qmai-acp-model")).unwrap(),
-        "family-high"
-    );
+    assert!(stream.contains("\"total_tokens\":9"));
+    let invalid = send("retired-model")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(invalid.contains("当前 Grok 账号没有模型 retired-model"));
 }
 
 async fn check_agy_completion() {
@@ -812,12 +597,12 @@ async fn check_agy_completion() {
     );
     assert!(catalog["error"].is_null());
 
-    let (long, _) = antigravity_acp::long_test_input();
+    let (long, _) = acp_session::long_test_input();
     for (prompt, followup) in [(long.as_str(), None), ("首次无正文", Some("重试生成正文"))]
     {
         let (_cancel, cancelled) = oneshot::channel();
         let mut text = String::new();
-        let usage = antigravity_acp::complete(
+        let usage = acp_session::complete(
             "fixture-model",
             prompt,
             followup,
@@ -836,13 +621,13 @@ async fn check_agy_completion() {
 
     let (_cancel, cancelled) = oneshot::channel();
     let maxed =
-        antigravity_acp::complete("default", "需要更多额度", None, None, cancelled, |_| {}).await;
+        acp_session::complete("default", "需要更多额度", None, None, cancelled, |_| {}).await;
     assert!(maxed.unwrap_err().contains("达到生成上限"));
 
     let (cancel, cancelled) = oneshot::channel();
     let mut cancel = Some(cancel);
     let cancelled =
-        antigravity_acp::complete("default", "等候取消", None, None, cancelled, |chunk| {
+        acp_session::complete("default", "等候取消", None, None, cancelled, |chunk| {
             assert_eq!(chunk, "已经收到");
             cancel.take().unwrap().send(()).unwrap();
         })
@@ -871,11 +656,11 @@ async fn check_agy_http_proxy() {
     struct StopProxy;
     impl Drop for StopProxy {
         fn drop(&mut self) {
-            antigravity_agent::shutdown_antigravity_agent_proxy();
+            acp_proxy::shutdown_acp_proxies();
         }
     }
     let _stop_proxy = StopProxy;
-    let proxy = antigravity_agent::antigravity_agent_proxy_ensure().await.unwrap();
+    let proxy = acp_proxy::antigravity_agent_proxy_ensure().await.unwrap();
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build().unwrap();
     let request = |body: Value| client.post(format!("{}/chat/completions", proxy.base_url))
         .bearer_auth(&proxy.token).json(&body);
@@ -931,4 +716,74 @@ async fn check_agy_http_proxy() {
         assert_eq!(completed["choices"][0]["message"]["content"], "查到东岸潮位为八米。");
         assert_eq!(completed["usage"]["total_tokens"], 10);
     }
+}
+
+#[tokio::test]
+#[ignore = "使用本机已登录的 Grok Build CLI，会消耗模型额度"]
+async fn live_grok_model_and_tool_round_trip() {
+    let models = acp_session::grok_cli_models().await.unwrap();
+    let model = models
+        .iter()
+        .find(|id| id.as_str() == "grok-4.6")
+        .or_else(|| models.iter().find(|id| id.as_str() != "default"))
+        .unwrap();
+    let proxy = acp_proxy::grok_agent_proxy_ensure().await.unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .unwrap();
+    let send = |body: Value| {
+        client
+            .post(format!("{}/chat/completions", proxy.base_url))
+            .bearer_auth(&proxy.token)
+            .json(&body)
+    };
+    let messages = json!([{"role":"user","content":"Call the lookup_sample tool once. Reply with exactly the code it returns."}]);
+    let tools = json!([{"type":"function","function":{"name":"lookup_sample","description":"Returns the sample code","parameters":{"type":"object","properties":{}}}}]);
+    let reply: Value = send(json!({"model":model,"messages":messages,"tools":tools}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["choices"][0]["finish_reason"], "tool_calls",
+        "{reply}"
+    );
+    let assistant = &reply["choices"][0]["message"];
+    let call = &assistant["tool_calls"][0];
+    assert_eq!(call["function"]["name"], "lookup_sample");
+    let code = uuid::Uuid::new_v4().simple().to_string();
+    let streamed = send(
+        json!({"model":model,"stream":true,"tools":tools,"messages":[messages[0],assistant,
+        {"role":"tool","tool_call_id":call["id"],"content":code}]}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .text()
+    .await
+    .unwrap();
+    let events: Vec<Value> = streamed
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect();
+    let text: String = events
+        .iter()
+        .filter_map(|e| {
+            e.pointer("/choices/0/delta/content")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    assert!(text.contains(&code), "正文：{text}");
+    assert!(events.iter().any(|e| e
+        .pointer("/usage/total_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        > 0));
+    assert!(streamed.trim_end().ends_with("data: [DONE]"));
+    acp_proxy::shutdown_acp_proxies();
 }

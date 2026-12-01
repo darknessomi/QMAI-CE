@@ -155,7 +155,6 @@ pub fn run() {
             app.manage(commands::antigravity_cli::AntigravityCliState::default());
             app.manage(commands::claude_cli::ClaudeCliState::default());
             app.manage(commands::codex_cli::CodexAppServerState::default());
-            app.manage(commands::cursor_cli::CursorProxyState::default());
             app.manage(commands::file_sync::FileSyncState::default());
             app.manage(commands::writing_wake_lock::WritingWakeLockManager::default());
             app.manage(mcp::McpState::default());
@@ -231,8 +230,8 @@ pub fn run() {
             commands::reader_window::open_reader_window,
             commands::reader_window::reader_window_log,
             commands::reader_window::reader_window_ready,
-            commands::antigravity_agent::antigravity_agent_proxy_ensure,
-            commands::antigravity_agent::antigravity_agent_cancel,
+            commands::acp_proxy::antigravity_agent_proxy_ensure,
+            commands::acp_proxy::antigravity_agent_cancel,
             commands::antigravity_cli::antigravity_cli_detect,
             commands::antigravity_cli::antigravity_cli_spawn,
             commands::antigravity_cli::antigravity_cli_kill,
@@ -244,14 +243,12 @@ pub fn run() {
             commands::codex_cli::codex_app_server_start,
             commands::codex_cli::codex_app_server_write,
             commands::codex_cli::codex_app_server_stop,
-            commands::cursor_cli::cursor_cli_detect,
-            commands::cursor_cli::cursor_cli_about,
-            commands::cursor_cli::cursor_cli_update,
-            commands::cursor_cli::cursor_cli_apply_acp_model,
-            commands::cursor_cli::cursor_cli_acp_models,
-            commands::cursor_cli::cursor_proxy_status,
-            commands::cursor_cli::cursor_proxy_ensure,
-            commands::cursor_cli::cursor_proxy_stop,
+            commands::grok_cli::grok_cli_detect,
+            commands::grok_cli::grok_cli_check_update,
+            commands::grok_cli::grok_cli_update,
+            commands::acp_session::grok_cli_models,
+            commands::acp_proxy::grok_agent_proxy_ensure,
+            commands::acp_proxy::grok_agent_cancel,
             commands::file_sync::start_project_file_watcher,
             commands::file_sync::stop_project_file_watcher,
             commands::file_sync::rescan_project_files,
@@ -453,7 +450,7 @@ pub fn run() {
                         eprintln!("[plugins] 退出清理失败：{error}");
                     }
                 }
-                commands::antigravity_agent::shutdown_antigravity_agent_proxy();
+                commands::acp_proxy::shutdown_acp_proxies();
             }
         });
 }

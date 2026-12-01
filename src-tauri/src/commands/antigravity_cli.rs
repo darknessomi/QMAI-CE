@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
 
-use super::antigravity_acp;
+use super::acp_session;
 
 use super::cli_resolver::{child_path_env, find_cli_command};
 use super::local_cli_config::apply_local_cli_environment;
@@ -27,7 +27,7 @@ const FOLLOW_UP_TAIL_CHARS: usize = 12_000;
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TextEvent<'a> {
     Text { text: &'a str },
-    Usage { usage: antigravity_acp::Usage },
+    Usage { usage: acp_session::Usage },
     Done,
     Error { message: String },
 }
@@ -270,7 +270,7 @@ pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
         }
     };
     let catalog = match check_acp_version(&version) {
-        Ok(()) => antigravity_acp::model_catalog(&path).await,
+        Ok(()) => acp_session::model_catalog(&path).await,
         Err(error) => Err(error),
     };
     let (model, models, error) = match catalog {
@@ -314,7 +314,7 @@ pub async fn antigravity_cli_spawn(
     tokio::spawn(async move {
         let topic = format!("antigravity-cli:{stream_id}");
         let result =
-            antigravity_acp::complete(&model, &prompt, Some(&followup), None, cancelled, |text| {
+            acp_session::complete(&model, &prompt, Some(&followup), None, cancelled, |text| {
                 let _ = app.emit(&topic, TextEvent::Text { text });
             })
             .await;
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn desktop_events_are_objects_with_distinct_terminal_states() {
         use serde_json::{json, to_value};
-        let usage = antigravity_acp::Usage {
+        let usage = acp_session::Usage {
             input_tokens: 7,
             ..Default::default()
         };

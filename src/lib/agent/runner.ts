@@ -1,4 +1,5 @@
 import { streamChat } from "../llm-client"
+import { cancelGrokToolCalls } from "@/lib/grok-cli"
 import { cancelAntigravityToolCalls } from "@/lib/antigravity-agent-proxy"
 import type { StreamCallbacks } from "../llm-client"
 import { isFunctionCallingEnabled } from "./config"
@@ -67,6 +68,9 @@ export class AgentRunner {
     if (config.llmConfig.provider === "antigravity-cli") {
       // 停止、出错或到达轮次上限时，agy 可能还挂在某个工具调用上，顺手结束它。
       await cancelAntigravityToolCalls(record.toolCalls.map((call) => call.id))
+    }
+    if (config.llmConfig.provider === "cursor-cli") {
+      await cancelGrokToolCalls(record.toolCalls.map((call) => call.id))
     }
     return record
   }

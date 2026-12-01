@@ -19,7 +19,7 @@ interface SavedModelsManagerProps {
   onChange: (models: SavedModel[]) => void
   /** Build a full LlmConfig for connectivity tests (provider + live endpoint). */
   buildTestConfig: (model: SavedModel) => LlmConfig
-  /** Hide per-model endpoint UI (e.g. Cursor CLI uses a managed local proxy). */
+  /** Hide per-model endpoint UI (e.g. Grok Build CLI uses a managed local proxy). */
   hideEndpoint?: boolean
 }
 

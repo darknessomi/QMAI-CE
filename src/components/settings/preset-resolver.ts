@@ -99,14 +99,12 @@ export function resolveConfig(
       functionCallingEnabled,
     }
   } else if (preset.provider === "cursor-cli") {
-    // HTTP bridge via cursor-api-proxy. Optional apiKey only if the
-    // proxy was started with CURSOR_BRIDGE_API_KEY.
     config = {
       provider: "cursor-cli",
-      apiKey,
+      apiKey: "",
       model: ov.model?.trim() || preset.defaultModel || "",
       ollamaUrl: fallback.ollamaUrl,
-      customEndpoint: ov.baseUrl ?? preset.baseUrl ?? "http://127.0.0.1:8765/v1",
+      customEndpoint: "",
       maxContextSize: rawMaxContextSize,
       maxOutputTokens: rawMaxOutputTokens,
       apiMode: "chat_completions",

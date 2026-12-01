@@ -22,7 +22,7 @@ export function normalizeModelTestError(error: Error): Error {
 
   if (message === "Load failed" || /failed to fetch|networkerror|load failed/i.test(message)) {
     return new Error(
-      "无法连接模型接口（Load failed）。若使用 Cursor CLI，请先在设置中重新检查 CLI 状态，确认 proxy 已拉起后再测。",
+      "无法连接模型接口（Load failed）。若使用 Grok Build CLI，请先在设置中重新检查 CLI，并确认已运行 grok login。",
     )
   }
 
@@ -60,6 +60,7 @@ function extractUnsupportedModel(message: string): string | null {
 
 async function resolveChatModelConfig(config: LlmConfig): Promise<{ config: LlmConfig; model: string }> {
   const explicitModel = config.model.trim()
+  if (config.provider === "cursor-cli" && !explicitModel) return { config, model: "default" }
   if (explicitModel) {
     return { config, model: explicitModel }
   }

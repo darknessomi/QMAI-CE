@@ -1,3 +1,4 @@
+import { ResourceLink } from "../resource-link"
 import { confirmModelAction } from "@/components/uitest/models/model-confirm"
 import { ModelSecretInput } from "@/components/uitest/models/model-secret-input"
 import { useUiTestProviderBatch } from "@/components/uitest/models/provider-batch"
@@ -47,7 +48,7 @@ const UI_TEST_PROVIDER_HINTS: Record<string, string> = {
   anthropic: "官方 Claude API",
   "claude-code-cli": "使用本机 claude 命令及其登录状态，无需 API Key",
   "codex-cli": "使用本机 codex 命令及其登录状态，无需 API Key",
-  "cursor-cli": "通过 cursor-api-proxy 使用本机 agent 命令，无需官方 API Key",
+  "cursor-cli": "使用本机 grok 命令及其登录状态",
   "antigravity-cli": "使用 local agy 命令及其登录状态，无需 API Key",
   openai: "官方 OpenAI API",
   google: "Google 生成式语言 API",
@@ -315,7 +316,7 @@ function PresetRow({
   const codexSpeedMode = resolveCodexSpeedMode(ov.codexSpeedMode)
   const codexFastEnabled = codexSpeedMode === "fast"
   const showLocalCliIsolation = preset.provider === "claude-code"
-  const isCursorCliProvider = preset.provider === "cursor-cli"
+  const isGrokProvider = preset.provider === "cursor-cli"
   const [, setTestState] = useState<ProviderTestState>({ kind: "idle" })
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [modelListState, setModelListState] = useState<ModelActionState>(null)
@@ -332,8 +333,7 @@ function PresetRow({
   const { modelTestState, runBatchTest, retryFailed } = uiTestBatch
   // Local CLI providers authenticate via their own existing login state
   // (inherited by the spawned subprocess), so no API key field is shown.
-  // Ollama ditto for its local-only model. Cursor CLI uses cursor-api-proxy;
-  // bridge auth key is optional (only if CURSOR_BRIDGE_API_KEY is set).
+  // Ollama ditto for its local-only model.
   const needsApiKey =
     preset.provider !== "ollama" &&
     preset.provider !== "claude-code" &&
@@ -508,22 +508,7 @@ function PresetRow({
           {preset.provider === "claude-code" && <ClaudeCliStatusPill />}
           {preset.provider === "codex-cli" && <CodexCliStatusPill />}
           {preset.provider === "antigravity-cli" && <AntigravityCliStatusPill />}
-          {isCursorCliProvider && <CursorCliStatusPill />}
-
-          {isCursorCliProvider && (
-            <div className="space-y-2">
-              <Label>{t("settings.sections.llm.cursorBridgeApiKey")}</Label>
-              <Input
-                type="password"
-                value={apiKey}
-                onChange={(e) => onChange({ apiKey: e.target.value })}
-                placeholder={t("settings.sections.llm.cursorBridgeApiKeyPlaceholder")}
-              />
-              <p className="text-xs text-muted-foreground">
-                {t("settings.sections.llm.cursorBridgeApiKeyHint")}
-              </p>
-            </div>
-          )}
+          {isGrokProvider && <GrokCliStatusPill />}
 
           {showLocalCliIsolation && (
             <div className="space-y-2 rounded-md border p-3">
@@ -1281,296 +1266,63 @@ function CodexCliStatusPill() {
   )
 }
 
-function CursorCliStatusPill() {
-  const { t } = useTranslation()
-  const [state, setState] = useState<"loading" | "ok" | "err">("loading")
-  const [agent, setAgent] = useState<DetectResult | null>(null)
-  const [proxyError, setProxyError] = useState<string | null>(null)
-  const [proxyHealthy, setProxyHealthy] = useState(false)
-  const [proxyBase, setProxyBase] = useState<string | null>(null)
-  const [agentAction, setAgentAction] = useState<"idle" | "checking" | "updating">("idle")
-  const [updateNote, setUpdateNote] = useState<{
-    kind: "ok" | "info" | "err"
-    text: string
-  } | null>(null)
+function GrokCliStatusPill() {
+  const [cli, setCli] = useState<DetectResult | null>(null)
+  const [action, setAction] = useState<"detect" | "check" | "update" | null>("detect")
+  const [note, setNote] = useState("")
 
-  const actionBusy = agentAction !== "idle"
-
-  async function detect(opts?: { silent?: boolean }) {
-    if (!opts?.silent) {
-      setState("loading")
-      setProxyError(null)
-    }
-    if (!isTauri()) {
-      setAgent({
-        installed: false,
-        version: null,
-        path: null,
-        error: t("settings.sections.llm.cliStatus.desktopOnly"),
-      })
-      setProxyHealthy(false)
-      setState("err")
-      return
-    }
-    try {
-      const { detectCursorCli, getCursorProxyStatus, ensureCursorProxyRunning } =
-        await import("@/lib/cursor-cli-proxy")
-      const agentResult = await detectCursorCli()
-      setAgent(agentResult)
-
-      let status = await getCursorProxyStatus()
-      let ensureError: string | null = null
-      try {
-        const endpoint = await ensureCursorProxyRunning(
-          { provider: "cursor-cli" },
-          { forceRestart: true },
-        )
-        status = await getCursorProxyStatus()
-        setProxyBase(status.base_url || endpoint.replace(/\/v1$/i, ""))
-      } catch (e) {
-        ensureError = e instanceof Error ? e.message : String(e)
-      }
-      setProxyHealthy(status.healthy)
-      setProxyError(ensureError ?? (status.healthy ? null : status.error))
-      if (status.base_url) setProxyBase(status.base_url)
-
-      const ok = agentResult.installed && status.healthy
-      setState(ok ? "ok" : "err")
-    } catch (e) {
-      setAgent({
-        installed: false,
-        version: null,
-        path: null,
-        error: e instanceof Error ? e.message : String(e),
-      })
-      setProxyHealthy(false)
-      setState("err")
-    }
+  async function detect() {
+    const result = isTauri()
+      ? await invoke<DetectResult>("grok_cli_detect")
+      : { installed: false, version: null, path: null, error: "仅桌面应用可检测 CLI 状态。" }
+    setCli(result)
   }
 
-  async function checkAgentUpdate() {
-    if (actionBusy) return
-    setAgentAction("checking")
-    setUpdateNote(null)
+  async function run(next: "detect" | "check" | "update") {
+    setAction(next)
+    setNote("")
     try {
-      const { checkCursorAgentUpdate } = await import("@/lib/cursor-cli-proxy")
-      const about = await checkCursorAgentUpdate()
-      if (about.version) {
-        setAgent((prev) => ({
-          installed: true,
-          version: about.version,
-          path: about.path ?? prev?.path ?? null,
-          error: about.error,
-        }))
+      if (next === "detect") {
+        await detect()
+      } else if (next === "check") {
+        const check = await invoke<{ latestVersion: string; updateAvailable: boolean }>("grok_cli_check_update")
+        setNote(check.updateAvailable ? `可更新到 ${check.latestVersion}。` : "已是最新版。")
+      } else {
+        const version = await invoke<string>("grok_cli_update")
+        setNote(`已更新到 ${version}。`)
+        await detect()
       }
-      if (!about.installed) {
-        setUpdateNote({
-          kind: "err",
-          text: about.error ?? t("settings.sections.llm.cliStatus.cursorAgentUnavailable"),
-        })
-        return
-      }
-      if (about.latest_status === "up_to_date") {
-        setUpdateNote({
-          kind: "ok",
-          text: t("settings.sections.llm.cliStatus.cursorLatestUpToDate"),
-        })
-        return
-      }
-      if (about.latest_status === "update_available") {
-        setUpdateNote({
-          kind: "info",
-          text: t("settings.sections.llm.cliStatus.cursorLatestAvailable", {
-            version: about.latest_version ?? "?",
-          }),
-        })
-        return
-      }
-      setUpdateNote({
-        kind: "err",
-        text: about.error ?? t("settings.sections.llm.cliStatus.cursorLatestUnknown"),
-      })
-    } catch (e) {
-      setUpdateNote({
-        kind: "err",
-        text: e instanceof Error ? e.message : String(e),
-      })
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : String(error))
     } finally {
-      setAgentAction("idle")
+      setAction(null)
     }
   }
 
-  async function runAgentUpdate() {
-    if (actionBusy) return
-    setAgentAction("updating")
-    setUpdateNote(null)
-    try {
-      const { updateCursorAgent } = await import("@/lib/cursor-cli-proxy")
-      const result = await updateCursorAgent()
-      if (result.ok) {
-        setUpdateNote({
-          kind: "ok",
-          text: t("settings.sections.llm.cliStatus.cursorUpdateOk", {
-            version: result.version ?? "?",
-          }),
-        })
-        await detect({ silent: true })
-        return
-      }
-      const busy = /already running/i.test(result.error ?? "")
-      setUpdateNote({
-        kind: "err",
-        text: busy
-          ? t("settings.sections.llm.cliStatus.cursorUpdateBusy")
-          : t("settings.sections.llm.cliStatus.cursorUpdateFailed", {
-              message: result.error ?? result.output,
-            }),
-      })
-    } catch (e) {
-      setUpdateNote({
-        kind: "err",
-        text: t("settings.sections.llm.cliStatus.cursorUpdateFailed", {
-          message: e instanceof Error ? e.message : String(e),
-        }),
-      })
-    } finally {
-      setAgentAction("idle")
-    }
-  }
-
-  useEffect(() => {
-    void detect()
-  }, [])
-
-  const pillBusy = state === "loading" || actionBusy
-
-  return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <Label className="m-0">{t("settings.sections.llm.cliStatus.title")}</Label>
-        <button
-          type="button"
-          onClick={() => void detect()}
-          className="rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-          disabled={pillBusy}
-        >
-          {state === "loading"
-            ? t("settings.sections.llm.cliStatus.checking")
-            : t("settings.sections.llm.cliStatus.recheck")}
+  useEffect(() => { void run("detect") }, [])
+  const style = "rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
+  return <div className="space-y-1.5">
+    <div className="flex flex-wrap items-center gap-2">
+      <Label className="m-0">CLI 状态</Label>
+      <button type="button" className={style} disabled={action !== null} onClick={() => void run("detect")}>
+        {action === "detect" ? "检查中…" : "重新检查"}
+      </button>
+      {cli?.installed && <>
+        <button type="button" className={style} disabled={action !== null} onClick={() => void run("check")}>
+          {action === "check" ? "正在检查更新…" : "检查更新"}
         </button>
-        {agent?.installed && (
-          <>
-            <button
-              type="button"
-              onClick={() => void checkAgentUpdate()}
-              className="rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-              disabled={pillBusy}
-            >
-              {t("settings.sections.llm.cliStatus.cursorCheckUpdate")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void runAgentUpdate()}
-              className="rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-              disabled={pillBusy}
-            >
-              {t("settings.sections.llm.cliStatus.cursorUpdateNow")}
-            </button>
-          </>
-        )}
-      </div>
-      <div
-        className={`flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-xs ${
-          state === "ok"
-            ? "border-emerald-500/40 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400"
-            : state === "err"
-              ? "border-rose-500/40 bg-rose-500/5 text-rose-700 dark:text-rose-400"
-              : "border-border bg-background/50 text-muted-foreground"
-        }`}
-      >
-        {state === "loading" && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}
-        {state === "ok" && <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
-        {state === "err" && <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
-        <div className="min-w-0 flex-1 space-y-0.5">
-          {state === "loading" && <div>{t("settings.sections.llm.cliStatus.cursorDetecting")}</div>}
-          {state !== "loading" && (
-            <>
-              <div>
-                {agent?.installed
-                  ? t("settings.sections.llm.cliStatus.cursorAgentReady", {
-                      versionSuffix: agent.version ? ` ${agent.version}` : "",
-                    })
-                  : (agent?.error ?? t("settings.sections.llm.cliStatus.cursorAgentUnavailable"))}
-              </div>
-              {agent?.path && (
-                <div className="truncate font-mono text-[0.625rem] text-muted-foreground">
-                  {agent.path}
-                </div>
-              )}
-              <div>
-                {proxyHealthy
-                  ? t("settings.sections.llm.cliStatus.cursorProxyReady", {
-                      baseUrl: proxyBase ?? "",
-                    })
-                  : (proxyError ?? t("settings.sections.llm.cliStatus.cursorProxyUnavailable"))}
-              </div>
-              <div className="text-muted-foreground">
-                {t("settings.sections.llm.cliStatus.authErrorPrefix")}{" "}
-                <code className="rounded bg-background/60 px-1 py-0.5 font-mono text-[0.625rem]">
-                  agent login
-                </code>{" "}
-                {t("settings.sections.llm.cliStatus.cursorAuthErrorSuffix")}
-              </div>
-              {agent?.installed && (
-                <div className="text-muted-foreground">
-                  {t("settings.sections.llm.cliStatus.cursorUpdatePrefix")}{" "}
-                  <code className="rounded bg-background/60 px-1 py-0.5 font-mono text-[0.625rem]">
-                    agent update
-                  </code>{" "}
-                  {t("settings.sections.llm.cliStatus.cursorUpdateSuffix")}
-                </div>
-              )}
-              {agentAction === "checking" && (
-                <div className="text-muted-foreground">
-                  {t("settings.sections.llm.cliStatus.cursorUpdateChecking")}
-                </div>
-              )}
-              {agentAction === "updating" && (
-                <div className="text-muted-foreground">
-                  {t("settings.sections.llm.cliStatus.cursorUpdating")}
-                </div>
-              )}
-              {updateNote && (
-                <div
-                  className={
-                    updateNote.kind === "err"
-                      ? "text-rose-700 dark:text-rose-400"
-                      : updateNote.kind === "ok"
-                        ? "text-emerald-700 dark:text-emerald-400"
-                        : "text-muted-foreground"
-                  }
-                >
-                  {updateNote.text}
-                </div>
-              )}
-              {!agent?.installed && (
-                <div className="text-muted-foreground">
-                  {t("settings.sections.llm.cliStatus.installPrefix")}{" "}
-                  <code className="rounded bg-background/60 px-1 py-0.5 font-mono text-[0.625rem]">
-                    curl https://cursor.com/install -fsS | bash
-                  </code>{" "}
-                  {t("settings.sections.llm.cliStatus.installSuffix")}
-                </div>
-              )}
-              {agent?.installed && !proxyHealthy && (
-                <div className="text-muted-foreground">
-                  {t("settings.sections.llm.cliStatus.cursorProxyNpxHint")}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+        <button type="button" className={style} disabled={action !== null} onClick={() => void run("update")}>
+          {action === "update" ? "正在更新…" : "更新 CLI"}
+        </button>
+      </>}
     </div>
-  )
+    <div className="space-y-1 text-xs text-muted-foreground" role="status" aria-live="polite">
+      {cli?.error && <p>{cli.error}</p>}
+      {cli?.version && <p>{cli.version}</p>}
+      {cli?.path && <p className="break-all font-mono">{cli.path}</p>}
+      {cli?.installed && <p>在终端运行 <code>grok login</code> 登录，再拉取当前账号的模型。</p>}
+      {cli && !cli.installed && isTauri() && <ResourceLink href="https://docs.grok.com/build/overview">Grok Build CLI 安装指南</ResourceLink>}
+      {note && <p>{note}</p>}
+    </div>
+  </div>
 }

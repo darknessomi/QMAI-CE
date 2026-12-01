@@ -32,7 +32,7 @@ const PROVIDER_BRAND_ICONS: Record<string, { slug: string; mono?: boolean }> = {
   "ollama-local": { slug: "ollama", mono: true },
   "ollama-cloud": { slug: "ollama", mono: true },
   atlascloud: { slug: "atlascloud", mono: true },
-  "cursor-cli": { slug: "cursor", mono: true },
+  "cursor-cli": { slug: "xai", mono: true },
   "antigravity-cli": { slug: "antigravity-color" },
 }
 

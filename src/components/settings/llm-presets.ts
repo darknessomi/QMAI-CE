@@ -127,17 +127,12 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
   },
   {
     id: "cursor-cli",
-    label: "Cursor CLI (local)",
-    hint: "Local `cursor-agent` via cursor-api-proxy — no official API key needed",
+    label: "Grok Build CLI（本地）",
+    hint: "使用本机 grok 的登录状态，模型可从当前账号拉取",
     provider: "cursor-cli",
-    baseUrl: "http://127.0.0.1:8765/v1",
-    defaultModel: "composer-2.5-fast",
+    defaultModel: "default",
     apiMode: "chat_completions",
-    // Only ids that survive ACP-catalog filtering of `cursor-agent --list-models`.
-    suggestedModels: [
-      "auto",
-      "composer-2.5-fast",
-    ],
+    suggestedModels: ["default"],
     suggestedContextSize: MIN_USER_LLM_CONTEXT_SIZE,
   },
   {

@@ -156,7 +156,7 @@ export const GUIDE_STEPS: GuideStep[] = [
       { title: "国内常用（只要密钥）", text: "DeepSeek（platform.deepseek.com/api_keys）、Kimi（platform.moonshot.cn/console/api-keys，另有国际版与 Coding Plan）、智谱 GLM（open.bigmodel.cn/usercenter/apikeys）、MiniMax、阿里百炼 Coding Plan（bailian.console.aliyun.com）、火山引擎 Ark（console.volcengine.com/ark）、小米 MiMo。" },
       { title: "海外常用（只要密钥）", text: "OpenAI（platform.openai.com/api-keys）、Anthropic（console.anthropic.com/settings/keys）、Google Gemini（aistudio.google.com/apikey）、xAI（console.x.ai）、Groq（console.groq.com/keys）、Atlas Cloud、NVIDIA NIM（build.nvidia.com）、Ollama Cloud。" },
       { title: "还要多填一两项", text: "Azure OpenAI 要填**资源端点**与**部署名**；Ollama 本地要填本机地址（默认 `http://localhost:11434`，不需要密钥）；自定义模型要填**接口地址 + 线路协议**。" },
-      { title: "完全不要密钥", text: "Claude Code CLI、Codex CLI、Cursor CLI：复用你本机已经登录的命令行，装好就能选，按订阅额度走。" },
+      { title: "完全不要密钥", text: "Claude Code CLI、Codex CLI、Grok Build CLI：复用你本机已经登录的命令行，装好就能选，按订阅额度走。" },
     ],
     placement: "center",
   },

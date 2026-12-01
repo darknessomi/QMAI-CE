@@ -288,7 +288,7 @@ function parseOpenAiLine(line: string): string | null {
   }
 }
 
-/** SSE error objects (cursor-api-proxy agent_exit_*, OpenAI-style `{error:{message}}`). */
+/** SSE error objects (including OpenAI-style `{error:{message}}`). */
 export function parseOpenAiSseError(line: string): string | null {
   const data = line.startsWith("data: ") ? line.slice(6).trim() : line.trim()
   if (!data || data === "[DONE]") return null
@@ -1073,9 +1073,7 @@ function isPrefixedReasoningModel(model: string): boolean {
  * honour the parameter keeps a useless slider off the screen.
  */
 export function modelSupportsReasoningControl(config: LlmConfig): boolean {
-  // Claude Code CLI takes no thinking parameter at all, and Cursor CLI
-  // carries effort inside the model id (`model[reasoning_effort=high]`)
-  // rather than reading config.reasoning.
+  // These CLI transports let the local session control reasoning.
   if (config.provider === "claude-code" || config.provider === "cursor-cli" || config.provider === "antigravity-cli") return false
   // Codex CLI maps the mode straight onto `turn/start.effort`.
   if (config.provider === "codex-cli" || openAiCapabilities(config)) return true
@@ -1571,7 +1569,7 @@ function openAiCompatibleRequest(
   }
 }
 
-/** 本机 OpenAI 兼容代理（cursor-api-proxy、Antigravity 主 Agent 代理）共用的请求配置。 */
+/** 本机 OpenAI 兼容代理（Grok Build 与 Antigravity 的 ACP 代理）共用的请求配置。 */
 function openAiCompatibleLocalProxyConfig(
   config: LlmConfig,
   endpointInput: string,
@@ -1760,9 +1758,9 @@ export function getProviderConfig(config: LlmConfig, overrides?: RequestOverride
       }
     }
 
+    case "cursor-cli":
     case "antigravity-cli":
-      // 带工具的主 Agent 请求由 llm-client 指到本机 Antigravity 代理（OpenAI 兼容）；
-      // 没有代理地址时仍是子进程通道，不应走到这里。
+      // llm-client 在请求开始时注入本机 ACP 代理的端点和临时令牌。
       if (customEndpoint) return openAiCompatibleLocalProxyConfig(config, customEndpoint, apiKey, model)
       throw new Error(
         `${provider} provider uses subprocess transport; getProviderConfig should not be called for it`,
@@ -1777,10 +1775,6 @@ export function getProviderConfig(config: LlmConfig, overrides?: RequestOverride
       throw new Error(
         `${provider} provider uses subprocess transport; getProviderConfig should not be called for it`,
       )
-
-    case "cursor-cli":
-      // OpenAI-compatible HTTP via local cursor-api-proxy.
-      return openAiCompatibleLocalProxyConfig(config, customEndpoint || "http://127.0.0.1:8765/v1", apiKey, model)
 
     case "custom": {
       // Custom endpoints can speak either OpenAI's /chat/completions

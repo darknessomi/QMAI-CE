@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { invoke } from "@tauri-apps/api/core"
-import { getCursorCliCatalog, rememberCursorCliCatalog } from "@/lib/cursor-acp-models"
 
 const fetchMock = vi.fn()
 
@@ -34,7 +33,6 @@ function customConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
 afterEach(() => {
   fetchMock.mockReset()
   vi.mocked(invoke).mockReset()
-  rememberCursorCliCatalog([])
 })
 
 describe("settings model list", () => {
@@ -167,122 +165,14 @@ describe("settings model list", () => {
     ])
   })
 
-  it("filters the cursor-cli list through ACP params and keeps CLI ids", async () => {
-    vi.mocked(invoke).mockImplementation(async (command: string) => {
-      if (command === "cursor_proxy_ensure") {
-        return {
-          healthy: true,
-          base_url: "http://127.0.0.1:8765",
-          managed: true,
-          error: null,
-        }
-      }
-      if (command === "cursor_cli_apply_acp_model") return undefined
-      if (command === "cursor_cli_acp_models") {
-        return [
-          { name: "grok-4.6", modelId: "grok-4.6[effort=high,fast=true]" },
-          { name: "composer-2.5", modelId: "composer-2.5[fast=true]" },
-        ]
-      }
-      throw new Error(`unexpected invoke ${command}`)
-    })
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            data: [
-              { id: "cursor-grok-4.6-medium-fast" },
-              { id: "cursor-grok-4.6-high-fast" },
-              { id: "cursor-grok-4.6-high" },
-              { id: "composer-2-fast" },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      ),
-    )
-
+  it("lists the models advertised by the Grok session without an HTTP model request", async () => {
+    vi.mocked(invoke).mockResolvedValue(["grok-4.7", "composer-2.5", "grok-4.7"])
     const { fetchLlmModelList } = await import("./settings-model-list")
-    const result = await fetchLlmModelList(customConfig({
-      provider: "cursor-cli",
-      apiKey: "",
-      model: "cursor-grok-4.6-medium-fast",
-      customEndpoint: "http://127.0.0.1:8765/v1",
-    }))
-
-    expect(invoke).toHaveBeenCalledWith("cursor_cli_acp_models", { forceRefresh: true })
-    expect(invoke).toHaveBeenCalledWith("cursor_cli_apply_acp_model", {
-      model: "grok-4.6",
-      cliModel: "cursor-grok-4.6-medium-fast",
-      fast: true,
-      effort: "medium",
+    expect(await fetchLlmModelList(customConfig({ provider: "cursor-cli" }))).toEqual({
+      models: ["composer-2.5", "grok-4.7"],
     })
-    expect(result.models).toEqual([
-      "composer-2-fast",
-      "cursor-grok-4.6-high-fast",
-    ])
-    expect(getCursorCliCatalog()).toEqual([
-      "cursor-grok-4.6-high-fast",
-      "composer-2-fast",
-    ])
-  })
-
-  it("returns every supported Grok 4.7 variant through the settings fetch path", async () => {
-    const variants = ["low", "medium", "high", "xhigh"].flatMap((effort) => [
-      `grok-4.7-${effort}`, `grok-4.7-${effort}-fast`,
-    ])
-    vi.mocked(invoke).mockImplementation(async (command: string) => {
-      if (command === "cursor_proxy_ensure") return { healthy: true, base_url: "http://127.0.0.1:8765", managed: true }
-      if (command === "cursor_cli_apply_acp_model") return undefined
-      if (command === "cursor_cli_acp_models") return [{
-        modelId: "grok-4.7",
-        configOptions: [
-          { id: "reasoning_effort", currentValue: "high", options: ["low", "medium", "high", "xhigh"].map((value) => ({ value })) },
-          { id: "fast", currentValue: "true", options: [{ value: "false" }, { value: "true" }] },
-        ],
-      }]
-      throw new Error(`unexpected invoke ${command}`)
-    })
-    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: variants.map((id) => ({ id })) }), {
-      status: 200, headers: { "Content-Type": "application/json" },
-    }))
-    const { fetchLlmModelList } = await import("./settings-model-list")
-    const result = await fetchLlmModelList(customConfig({ provider: "cursor-cli", model: "grok-4.7-low" }))
-    expect(result.models).toEqual(variants.slice().sort((a, b) => a.localeCompare(b)))
-    expect(getCursorCliCatalog()).toEqual(result.models)
-    expect(invoke).toHaveBeenCalledWith("cursor_cli_acp_models", { forceRefresh: true })
-  })
-
-  it("fails closed when the ACP catalog is empty", async () => {
-    vi.mocked(invoke).mockImplementation(async (command: string) => {
-      if (command === "cursor_proxy_ensure") {
-        return {
-          healthy: true,
-          base_url: "http://127.0.0.1:8765",
-          managed: true,
-          error: null,
-        }
-      }
-      if (command === "cursor_cli_apply_acp_model") return undefined
-      if (command === "cursor_cli_acp_models") return []
-      throw new Error(`unexpected invoke ${command}`)
-    })
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ data: [{ id: "cursor-grok-4.6-high-fast" }] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
-    )
-
-    const { fetchLlmModelList } = await import("./settings-model-list")
-    await expect(fetchLlmModelList(customConfig({
-      provider: "cursor-cli",
-      apiKey: "",
-      model: "cursor-grok-4.6-high-fast",
-      customEndpoint: "http://127.0.0.1:8765/v1",
-    }))).rejects.toThrow("ACP catalog 为空")
+    expect(invoke).toHaveBeenCalledWith("grok_cli_models")
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("rejects a Codex CLI without app-server dynamic tools", async () => {

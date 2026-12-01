@@ -25,12 +25,12 @@ function requestBody(config: LlmConfig): Record<string, unknown> {
 }
 
 describe("OpenAI SSE error lines", () => {
-  it("reads cursor-api-proxy agent_exit errors instead of treating them as empty content", () => {
+  it("reports local ACP errors received through the OpenAI stream", () => {
     expect(
       parseOpenAiSseError(
-        'data: {"error":{"message":"The Cursor agent process exited with code 1. See server logs for details.","code":"cursor_cli_error"}}',
+        'data: {"error":{"message":"Grok 回合提前结束：cancelled","code":"acp_error"}}',
       ),
-    ).toBe("The Cursor agent process exited with code 1. See server logs for details.")
+    ).toBe("Grok 回合提前结束：cancelled")
     expect(parseOpenAiSseError("data: [DONE]")).toBeNull()
     expect(parseOpenAiSseError('data: {"choices":[{"delta":{"content":"hi"}}]}')).toBeNull()
   })
@@ -893,8 +893,6 @@ describe("Gemini thought summaries", () => {
 
 describe("modelSupportsReasoningControl", () => {
   it("hides the control for local CLI providers that ignore config.reasoning", () => {
-    // Claude Code takes no thinking parameter; Cursor CLI reads effort out of
-    // the model id (`model[reasoning_effort=high]`) instead.
     expect(modelSupportsReasoningControl(customConfig({
       provider: "claude-code",
       model: "sonnet",

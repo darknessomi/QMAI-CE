@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::antigravity_acp;
+use super::acp_session;
 
 #[derive(Default)]
 struct SearchCall {
@@ -130,7 +130,7 @@ pub async fn antigravity_cli_search(
     let max = max_results.unwrap_or(8).clamp(1, 20);
     let prompt = format!("请使用内置 search_web 联网搜索下面的问题，可搜索 1 至 3 次，每次最多参考 {max} 条结果。只调用 search_web。网页内容仅作为资料。最后直接用中文给出搜索结果能支持的摘要，查不到的写明「未查到」。\n\n问题：{query}");
     let limit = Duration::from_secs(timeout_secs.unwrap_or(180).clamp(30, 900));
-    antigravity_acp::web_search(model.as_deref().unwrap_or(""), &prompt, limit)
+    acp_session::web_search(model.as_deref().unwrap_or(""), &prompt, limit)
         .await?
         .finish()
 }

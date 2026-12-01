@@ -24,7 +24,7 @@ import {
   summarizeReasoningReplayRisk,
 } from "./reasoning-replay-debug"
 import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
-import { ensureCursorProxyRunning, withCursorProxyEndpoint } from "./cursor-cli-proxy"
+import { grokRuntimeConfig } from "./grok-cli"
 import { ensureAntigravityAgentProxy, shouldUseAntigravityAgentProxy, withAntigravityAgentProxy } from "./antigravity-agent-proxy"
 import {
   estimateChatMessagesTokens,
@@ -757,8 +757,7 @@ async function streamChatHeld(
   }
 
   if (runtimeConfig.provider === "cursor-cli") {
-    const endpoint = await ensureCursorProxyRunning(runtimeConfig)
-    runtimeConfig = withCursorProxyEndpoint(runtimeConfig, endpoint)
+    runtimeConfig = await grokRuntimeConfig(runtimeConfig)
   }
 
   // 插件 provider 需要先现取 token（异步），所以统一走 resolveProviderConfig：

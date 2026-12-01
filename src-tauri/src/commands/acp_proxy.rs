@@ -1,4 +1,4 @@
-//! 通过 agy ACP 会话向主 Agent 提供本机 OpenAI 兼容接口。
+//! 通过 Grok Build 或 agy ACP 会话向主 Agent 提供本机 OpenAI 兼容接口。
 //! 每个隔离会话通过 HTTP MCP 公开当前请求的工具。只有经过参数校验的 tools/call
 //! 会挂起交给 QMAI 执行，后续请求按 tool_call_id 把结果交回原会话。
 
@@ -16,20 +16,27 @@ use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::antigravity_acp::{self, SessionTools, Usage, MCP_NAME as MCP_SERVER_NAME};
+use super::acp_session::{self, AcpProvider, SessionTools, Usage, MCP_NAME as MCP_SERVER_NAME};
 
 /// 主 Agent 默认模型：用户没选模型时用 medium 档。
 pub const DEFAULT_AGENT_MODEL: &str = "gemini-3.8-flash-medium";
-/// 挂起的工具调用最多等多久（与 Cursor CLI 的 30 分钟兜底一致）。
-const PENDING_TOOL_TIMEOUT: Duration = antigravity_acp::TOOL_TIMEOUT;
+/// 挂起的工具调用最多等多久。
+const PENDING_TOOL_TIMEOUT: Duration = acp_session::TOOL_TIMEOUT;
 /// 同一批并行工具调用的合并窗口。
 const TOOL_BATCH_WINDOW: Duration = Duration::from_millis(200);
 const SSE_KEEPALIVE: Duration = Duration::from_secs(5);
-const CALL_PREFIX: &str = "call_agy_";
+
 static PROXY: OnceLock<Mutex<Option<Arc<Proxy>>>> = OnceLock::new();
 
-fn proxy_slot() -> &'static Mutex<Option<Arc<Proxy>>> {
-    PROXY.get_or_init(|| Mutex::new(None))
+static GROK_PROXY: OnceLock<Mutex<Option<Arc<Proxy>>>> = OnceLock::new();
+
+fn proxy_slot(provider: AcpProvider) -> &'static Mutex<Option<Arc<Proxy>>> {
+    (if provider == AcpProvider::Grok {
+        &GROK_PROXY
+    } else {
+        &PROXY
+    })
+    .get_or_init(|| Mutex::new(None))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +56,7 @@ struct PendingCall {
 #[derive(Debug, Clone, PartialEq)]
 enum Event {
     Text(String),
+    Thought(String),
     ToolCalls(Vec<PendingCall>),
     Done {
         usage: Option<Usage>,
@@ -108,6 +116,7 @@ impl Session {
 }
 
 struct Proxy {
+    provider: AcpProvider,
     port: u16,
     token: String,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -116,6 +125,14 @@ struct Proxy {
 }
 
 impl Proxy {
+    fn call_prefix(&self) -> &'static str {
+        if self.provider == AcpProvider::Grok {
+            "call_grok_"
+        } else {
+            "call_agy_"
+        }
+    }
+
     fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -485,14 +502,15 @@ fn write_json(stream: &mut TcpStream, status: u16, body: &Value) {
     write_response(stream, status, "application/json", &body.to_string());
 }
 
-fn start_proxy() -> Result<Arc<Proxy>, String> {
+fn start_proxy(provider: AcpProvider) -> Result<Arc<Proxy>, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .map_err(|e| format!("无法监听 Antigravity 代理端口：{e}"))?;
+        .map_err(|e| format!("无法监听本地 ACP 代理端口：{e}"))?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("无法读取代理端口：{e}"))?
         .port();
     let proxy = Arc::new(Proxy {
+        provider,
         port,
         token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
         sessions: Mutex::new(HashMap::new()),
@@ -544,7 +562,7 @@ fn handle_connection(proxy: Arc<Proxy>, mut stream: TcpStream) {
         write_json(
             &mut stream,
             401,
-            &json!({"error": {"message": "Antigravity 代理令牌无效"}}),
+            &json!({"error": {"message": "本地 ACP 代理令牌无效"}}),
         );
         return;
     }
@@ -554,6 +572,18 @@ fn handle_connection(proxy: Arc<Proxy>, mut stream: TcpStream) {
     }
     match (request.method.as_str(), path.as_str()) {
         ("POST", "/v1/chat/completions") => handle_chat(&proxy, &request, stream),
+        ("GET", "/v1/models") if proxy.provider == AcpProvider::Grok => {
+            match tauri::async_runtime::block_on(acp_session::grok_cli_models()) {
+                Ok(models) => {
+                    let data: Vec<_> = models
+                        .into_iter()
+                        .map(|id| json!({"id":id,"object":"model"}))
+                        .collect();
+                    write_json(&mut stream, 200, &json!({"object":"list","data":data}));
+                }
+                Err(error) => write_json(&mut stream, 502, &json!({"error":{"message":error}})),
+            }
+        }
         ("GET", "/v1/models") => write_json(
             &mut stream,
             200,
@@ -628,13 +658,10 @@ fn call_tool(proxy: &Arc<Proxy>, session: &Arc<Session>, name: &str, args: Value
         None => vec![format!("未知工具 {name}")],
     };
     if !errors.is_empty() {
-        eprintln!(
-            "[antigravity-agent] 参数校验失败 {name}: {}",
-            errors.join("; ")
-        );
+        eprintln!("[qmai-acp] 参数校验失败 {name}: {}", errors.join("; "));
         return tool_result(tool_error_text(name, &errors, schema), true);
     }
-    let call_id = format!("{CALL_PREFIX}{}", Uuid::new_v4().simple());
+    let call_id = format!("{}{}", proxy.call_prefix(), Uuid::new_v4().simple());
     let (sender, receiver) = mpsc::channel();
     if let Ok(mut pending) = session.pending.lock() {
         if session.closed.load(Ordering::Acquire) {
@@ -669,10 +696,10 @@ fn call_tool(proxy: &Arc<Proxy>, session: &Arc<Session>, name: &str, args: Value
         }
     });
     let started = Instant::now();
-    eprintln!("[antigravity-acp] 工具={name} 调用={call_id} 等待青幕执行");
+    eprintln!("[qmai-acp] 工具={name} 调用={call_id} 等待青幕执行");
     let outcome = receiver.recv_timeout(PENDING_TOOL_TIMEOUT);
     eprintln!(
-        "[antigravity-acp] 工具={name} 调用={call_id} 回填成功={} 等待毫秒={}",
+        "[qmai-acp] 工具={name} 调用={call_id} 回填成功={} 等待毫秒={}",
         matches!(&outcome, Ok(Ok(_))),
         started.elapsed().as_millis()
     );
@@ -728,7 +755,10 @@ fn resume_session(proxy: &Proxy, messages: &[Value]) -> Result<Option<Arc<Sessio
         .get(first)
         .cloned();
     let Some(session) = session_id.and_then(|id| proxy.session(&id)) else {
-        if results.iter().any(|(id, _)| id.starts_with(CALL_PREFIX)) {
+        if results
+            .iter()
+            .any(|(id, _)| id.starts_with(proxy.call_prefix()))
+        {
             return Err("原 ACP 工具会话已结束，无法回填结果。".into());
         }
         // 来自历史对话或其它后端的工具结果仍可作为上下文。
@@ -771,7 +801,11 @@ fn spawn_session(proxy: &Arc<Proxy>, body: &Value) -> Result<Arc<Session>, Strin
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|m| !m.is_empty() && *m != "default")
-        .unwrap_or(DEFAULT_AGENT_MODEL)
+        .unwrap_or(if proxy.provider == AcpProvider::Grok {
+            "default"
+        } else {
+            DEFAULT_AGENT_MODEL
+        })
         .to_string();
     let session_id = Uuid::new_v4().simple().to_string();
     let (stop, cancelled) = oneshot::channel();
@@ -815,11 +849,38 @@ fn spawn_session(proxy: &Arc<Proxy>, body: &Value) -> Result<Arc<Session>, Strin
     let task_session = session.clone();
     let task_proxy = proxy.clone();
     tauri::async_runtime::spawn(async move {
-        let result =
-            antigravity_acp::complete(&model, &prompt, None, acp_tools, cancelled, |text| {
+        let result = if task_proxy.provider == AcpProvider::Grok {
+            let mut blocks = vec![json!({"type":"text","text":prompt})];
+            for parts in messages
+                .iter()
+                .filter_map(|message| message["content"].as_array())
+            {
+                for url in parts
+                    .iter()
+                    .filter_map(|part| part.pointer("/image_url/url").and_then(Value::as_str))
+                {
+                    if let Some((mime, data)) = url
+                        .strip_prefix("data:")
+                        .and_then(|url| url.split_once(";base64,"))
+                    {
+                        blocks.push(json!({"type":"image","mimeType":mime,"data":data}));
+                    }
+                }
+            }
+            acp_session::complete_grok(&model, blocks, acp_tools, cancelled, |kind, text| {
+                task_session.push(if kind == "agent_thought_chunk" {
+                    Event::Thought(text.to_owned())
+                } else {
+                    Event::Text(text.to_owned())
+                });
+            })
+            .await
+        } else {
+            acp_session::complete(&model, &prompt, None, acp_tools, cancelled, |text| {
                 task_session.push(Event::Text(text.to_string()));
             })
-            .await;
+            .await
+        };
         let event = match result {
             Ok(usage) => Event::Done { usage, error: None },
             Err(error) => Event::Done {
@@ -896,7 +957,7 @@ fn stream_events(proxy: &Arc<Proxy>, session: &Arc<Session>, id: &str, mut strea
         let payload = match event {
             None => {
                 if session.closed.load(Ordering::SeqCst) {
-                    let error = json!({"error": {"message": "Antigravity 会话已结束"}});
+                    let error = json!({"error": {"message": "ACP 会话已结束"}});
                     let _ =
                         stream.write_all(format!("data: {error}\n\ndata: [DONE]\n\n").as_bytes());
                     return;
@@ -907,6 +968,9 @@ fn stream_events(proxy: &Arc<Proxy>, session: &Arc<Session>, id: &str, mut strea
                     return;
                 }
                 continue;
+            }
+            Some(Event::Thought(text)) => {
+                chunk(id, &model, json!({"reasoning_content":text}), None, None)
             }
             Some(Event::Text(text)) => {
                 let delta = if sent_role {
@@ -970,6 +1034,7 @@ fn collect_events(proxy: &Arc<Proxy>, session: &Arc<Session>, id: &str, mut stre
                     return;
                 }
             }
+            Some(Event::Thought(_)) => continue,
             Some(Event::Text(delta)) => text.push_str(&delta),
             Some(Event::ToolCalls(calls)) => {
                 let message = json!({
@@ -1012,16 +1077,16 @@ fn collect_events(proxy: &Arc<Proxy>, session: &Arc<Session>, id: &str, mut stre
     }
 }
 
-fn ensure_proxy() -> Result<Arc<Proxy>, String> {
-    let mut slot = proxy_slot()
+fn ensure_proxy(provider: AcpProvider) -> Result<Arc<Proxy>, String> {
+    let mut slot = proxy_slot(provider)
         .lock()
-        .map_err(|_| "Antigravity 代理状态不可用".to_string())?;
+        .map_err(|_| "本地 ACP 代理状态不可用".to_string())?;
     if let Some(proxy) = slot.as_ref() {
         if !proxy.stop.load(Ordering::SeqCst) {
             return Ok(proxy.clone());
         }
     }
-    let proxy = start_proxy()?;
+    let proxy = start_proxy(provider)?;
     *slot = Some(proxy.clone());
     Ok(proxy)
 }
@@ -1029,7 +1094,16 @@ fn ensure_proxy() -> Result<Arc<Proxy>, String> {
 /// 启动（或复用）主 Agent 代理，返回 OpenAI 兼容地址和令牌。
 #[tauri::command]
 pub async fn antigravity_agent_proxy_ensure() -> Result<AgentProxyStatus, String> {
-    let proxy = ensure_proxy()?;
+    let proxy = ensure_proxy(AcpProvider::Antigravity)?;
+    Ok(AgentProxyStatus {
+        base_url: format!("{}/v1", proxy.base_url()),
+        token: proxy.token.clone(),
+    })
+}
+
+#[tauri::command]
+pub async fn grok_agent_proxy_ensure() -> Result<AgentProxyStatus, String> {
+    let proxy = ensure_proxy(AcpProvider::Grok)?;
     Ok(AgentProxyStatus {
         base_url: format!("{}/v1", proxy.base_url()),
         token: proxy.token.clone(),
@@ -1039,7 +1113,20 @@ pub async fn antigravity_agent_proxy_ensure() -> Result<AgentProxyStatus, String
 /// 取消挂起这些工具调用的 agy 会话（Agent 被用户停止时调用）。
 #[tauri::command]
 pub async fn antigravity_agent_cancel(tool_call_ids: Vec<String>) -> Result<usize, String> {
-    let Some(proxy) = proxy_slot().lock().ok().and_then(|slot| slot.clone()) else {
+    cancel_tool_calls(AcpProvider::Antigravity, tool_call_ids)
+}
+
+#[tauri::command]
+pub async fn grok_agent_cancel(tool_call_ids: Vec<String>) -> Result<usize, String> {
+    cancel_tool_calls(AcpProvider::Grok, tool_call_ids)
+}
+
+fn cancel_tool_calls(provider: AcpProvider, tool_call_ids: Vec<String>) -> Result<usize, String> {
+    let Some(proxy) = proxy_slot(provider)
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+    else {
         return Ok(0);
     };
     let session_ids: std::collections::HashSet<String> = {
@@ -1062,10 +1149,16 @@ pub async fn antigravity_agent_cancel(tool_call_ids: Vec<String>) -> Result<usiz
     Ok(cancelled)
 }
 
-/// 应用退出时结束所有 agy 进程。
-pub fn shutdown_antigravity_agent_proxy() {
-    if let Some(proxy) = proxy_slot().lock().ok().and_then(|mut slot| slot.take()) {
-        proxy.shutdown();
+/// 应用退出时结束本地 ACP 代理及其活动会话。
+pub fn shutdown_acp_proxies() {
+    for provider in [AcpProvider::Antigravity, AcpProvider::Grok] {
+        if let Some(proxy) = proxy_slot(provider)
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            proxy.shutdown();
+        }
     }
 }
 
@@ -1144,7 +1237,7 @@ mod tests {
         struct Shutdown;
         impl Drop for Shutdown {
             fn drop(&mut self) {
-                shutdown_antigravity_agent_proxy();
+                shutdown_acp_proxies();
             }
         }
         let _shutdown = Shutdown;
@@ -1158,7 +1251,7 @@ mod tests {
         let second = antigravity_agent_proxy_ensure().await.unwrap();
         assert_eq!(first.base_url, second.base_url);
         assert!(first.token == second.token);
-        let proxy = ensure_proxy().unwrap();
+        let proxy = ensure_proxy(AcpProvider::Antigravity).unwrap();
         assert_eq!(
             request(&proxy, "GET", "/health?fixture=true", "", ""),
             (200, r#"{"ok":true}"#.into())
@@ -1205,7 +1298,7 @@ mod tests {
 
     #[test]
     fn mcp_endpoint_returns_capabilities_tools_and_notification_status() {
-        let proxy = start_proxy().unwrap();
+        let proxy = start_proxy(AcpProvider::Antigravity).unwrap();
         let session = fixture_session(&proxy, "mcp-fixture");
         let call =
             |method, data| request(&proxy, method, "/mcp/mcp-fixture", &session.mcp_token, data);
@@ -1248,7 +1341,7 @@ mod tests {
 
     #[test]
     fn chat_endpoint_resumes_parked_session_and_delivers_completion_in_both_formats() {
-        let proxy = start_proxy().unwrap();
+        let proxy = start_proxy(AcpProvider::Antigravity).unwrap();
         let usage = Usage {
             input_tokens: 12,
             output_tokens: 6,
@@ -1310,7 +1403,7 @@ mod tests {
 
     #[test]
     fn mcp_tool_call_reaches_chat_client_and_receives_its_result() {
-        let proxy = start_proxy().unwrap();
+        let proxy = start_proxy(AcpProvider::Antigravity).unwrap();
         let session = fixture_session(&proxy, "tool-roundtrip");
         session.tools_enabled.store(true, Ordering::Release);
         let mcp_path = "/mcp/tool-roundtrip";
@@ -1443,7 +1536,7 @@ mod tests {
 
     #[test]
     fn proxy_rejects_bad_token_and_resumes_parked_calls() {
-        let proxy = start_proxy().unwrap();
+        let proxy = start_proxy(AcpProvider::Antigravity).unwrap();
         let send = |path: &str, token: &str, body: &str| -> String {
             let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy.port)).unwrap();
             let req = format!("POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
@@ -1515,14 +1608,14 @@ mod tests {
     #[tokio::test]
     #[ignore = "使用已登录的 agy 验证长输入及超过 3 分钟的 MCP 工具，消耗模型额度"]
     async fn live_acp_tool_preserves_long_input_and_returns_the_result_once() {
-        let proxy = start_proxy().unwrap();
+        let proxy = start_proxy(AcpProvider::Antigravity).unwrap();
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(240))
             .build()
             .unwrap();
         let endpoint = format!("{}/v1/chat/completions", proxy.base_url());
-        let (context, marks) = antigravity_acp::long_test_input();
+        let (context, marks) = acp_session::long_test_input();
         let messages = vec![
             json!({"role":"user","content": format!("{context}\n请恰好调用一次 read_ticket，三个参数依次填入首、中、末编号。工具返回一个随机票号。读取后只回复该票号。")}),
         ];

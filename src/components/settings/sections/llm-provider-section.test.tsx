@@ -222,57 +222,33 @@ describe("LlmProviderSection", () => {
     expect(Object.keys(useWikiStore.getState().providerConfigs)).toEqual(["deepseek"])
   })
 
-  it("Cursor 设置区在代理失败后可重试，且更新成功才重新检查状态", async () => {
-    const base = "http://127.0.0.1:8976"
-    const healthy = { base_url: base, healthy: true, managed: true, error: null }
-    const unavailable = { ...healthy, healthy: false, error: "测试代理未启动" }
-    const agent = (version: string) => ({ installed: true, version, path: "/fixture/bin/agent", error: null })
-    const update = createDeferred<{ ok: boolean; version: string; output: string; error: null }>()
-    const detect = vi.fn().mockResolvedValueOnce(agent("1.0"))
-      .mockResolvedValueOnce(agent("1.0")).mockResolvedValueOnce(agent("2.0"))
-    const ensure = vi.fn().mockResolvedValueOnce(unavailable).mockResolvedValue(healthy)
-    const status = vi.fn().mockResolvedValueOnce(unavailable).mockResolvedValue(healthy)
-    const about = vi.fn().mockResolvedValueOnce({
-      ...agent("1.0"), latest_status: "update_available", latest_version: "2.0",
-    }).mockResolvedValueOnce({
-      ...agent("2.0"), latest_status: "up_to_date", latest_version: "2.0",
-    })
-    const updateAgent = vi.fn().mockResolvedValueOnce({ ok: false, error: "already running" })
-      .mockReturnValueOnce(update.promise)
-    const commands: Record<string, (value?: unknown) => unknown> = {
-      cursor_cli_detect: detect,
-      cursor_proxy_ensure: ensure,
-      cursor_proxy_status: status,
-      cursor_cli_about: about,
-      cursor_cli_update: updateAgent,
+  it("Grok 设置使用本机命令，只有显式更新成功才重新检测", async () => {
+    const agent = (version: string) => ({ installed: true, version, path: "/fixture/bin/grok", error: null })
+    const detect = vi.fn().mockResolvedValueOnce(agent("grok 2.0.5")).mockResolvedValue(agent("grok 2.0.6"))
+    const update = createDeferred<string>()
+    const commands: Record<string, () => unknown> = {
+      grok_cli_detect: detect,
+      grok_cli_check_update: () => ({ currentVersion: "2.0.5", latestVersion: "2.0.6", updateAvailable: true }),
+      grok_cli_update: vi.fn().mockRejectedValueOnce("已有更新在进行。").mockReturnValueOnce(update.promise),
     }
-    vi.stubGlobal("__TAURI_INTERNALS__", {
-      invoke: async (command: string, args?: unknown) => commands[command]?.(args) ?? [],
-    })
-    useWikiStore.setState({ providerConfigs: { "cursor-cli": { enabled: true, model: "composer-2.5-fast" } } })
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async (cmd: string) => commands[cmd]?.() ?? [] })
+    useWikiStore.setState({ providerConfigs: { "cursor-cli": { enabled: true } } })
     await act(async () => root.render(<LlmProviderSection />))
     const card = host.querySelector<HTMLElement>('[data-model-provider="cursor-cli"]')!
     const click = (label: string) => act(async () => findButton(label, card).click())
-    await click("Cursor CLI")
-    await act(async () => expect.poll(() => card.textContent).toContain("测试代理未启动"))
-    await click("重新检查")
-    expect(card.textContent).toContain(`cursor-api-proxy 已就绪（${base}）`)
-    expect(ensure).toHaveBeenLastCalledWith({ forceRestart: true })
-
+    await click("Grok Build CLI")
+    expect(card.textContent).toContain("grok login")
+    expect(card.textContent).toContain("grok 2.0.5")
     await click("检查更新")
-    expect(card.textContent).toContain("可更新到 2.0")
-    await click("更新 Agent")
+    expect(card.textContent).toContain("可更新到 2.0.6")
+    await click("更新 CLI")
     expect(card.textContent).toContain("已有更新在进行")
+    expect(detect).toHaveBeenCalledTimes(1)
+    await click("更新 CLI")
+    expect(findButton("正在更新", card).disabled).toBe(true)
+    await act(async () => update.resolve("grok 2.0.6"))
+    expect(card.textContent).toContain("已更新到 grok 2.0.6")
     expect(detect).toHaveBeenCalledTimes(2)
-    await click("更新 Agent")
-    expect(findButton("更新 Agent", card).disabled).toBe(true)
-    expect(card.textContent).toContain("正在更新 Agent")
-    await act(async () => update.resolve({ ok: true, version: "2.0", output: "", error: null }))
-    expect(card.textContent).toContain("已更新到 2.0")
-    expect(card.textContent).toContain("Cursor agent 可用 2.0")
-    expect(detect).toHaveBeenCalledTimes(3)
-    await click("检查更新")
-    expect(card.textContent).toContain("已是最新版")
   })
 
   it.each([

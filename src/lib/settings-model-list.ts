@@ -1,12 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { getProviderConfig, withCustomOriginHeader } from "@/lib/llm-providers"
 import { detectLocalCliConfig } from "@/lib/local-cli-config"
-import {
-  filterCursorCliByAcp,
-  rememberCursorCliCatalog,
-  type CursorAcpCatalogModel,
-} from "@/lib/cursor-acp-models"
-import { ensureCursorProxyRunning, restartCursorProxyWithAuth, withCursorProxyEndpoint } from "@/lib/cursor-cli-proxy"
+import { isTauri } from "@/lib/platform"
 import { getHttpFetch } from "@/lib/tauri-fetch"
 import type { LlmConfig } from "@/stores/wiki-store"
 
@@ -133,35 +128,6 @@ async function fetchModelList(url: string, headers: Record<string, string>, _cur
   return toModelListResult(parseModelListResponse(await response.json()))
 }
 
-async function fetchCursorCliAcpCatalog(): Promise<CursorAcpCatalogModel[]> {
-  const raw = await invoke<CursorAcpCatalogModel[] | { models?: CursorAcpCatalogModel[] }>(
-    "cursor_cli_acp_models",
-    { forceRefresh: true },
-  )
-  const models = Array.isArray(raw) ? raw : raw?.models ?? []
-  return models.filter((model) => typeof model?.modelId === "string" && model.modelId.trim())
-}
-
-async function fetchCursorCliFilteredModels(
-  url: string,
-  headers: Record<string, string>,
-  currentModel: string,
-): Promise<LlmModelListResult> {
-  const [cli, acpModels] = await Promise.all([
-    fetchModelList(url, headers, currentModel),
-    fetchCursorCliAcpCatalog(),
-  ])
-  if (acpModels.length === 0) {
-    throw new Error("ACP catalog 为空，无法过滤 Cursor CLI 模型。")
-  }
-  const filtered = filterCursorCliByAcp(cli.models, acpModels)
-  if (filtered.length === 0) {
-    throw new Error("ACP catalog 与 CLI 目录没有可运行的交集。")
-  }
-  rememberCursorCliCatalog(filtered)
-  return toModelListResult(filtered)
-}
-
 async function fetchLocalCliModel(config: LlmConfig): Promise<LlmModelListResult> {
   const explicitModel = config.model.trim()
   if (explicitModel && config.provider !== "codex-cli") return { models: [explicitModel] }
@@ -208,36 +174,14 @@ export async function fetchLlmModelList(config: LlmConfig): Promise<LlmModelList
     return fetchLocalCliModel(config)
   }
 
-  let runtimeConfig = config
   if (config.provider === "cursor-cli") {
-    const endpoint = await ensureCursorProxyRunning(config)
-    runtimeConfig = withCursorProxyEndpoint(config, endpoint)
+    if (!isTauri()) throw new Error("Grok Build CLI 仅在桌面应用中可用。")
+    return toModelListResult(await invoke<string[]>("grok_cli_models"))
   }
 
-  const { url, headers } = buildModelsUrl(runtimeConfig)
-
-  const load = async (modelsUrl: string, modelsHeaders: Record<string, string>) => {
-    if (runtimeConfig.provider === "cursor-cli") {
-      return fetchCursorCliFilteredModels(modelsUrl, modelsHeaders, runtimeConfig.model)
-    }
-    const result = await fetchModelList(modelsUrl, modelsHeaders, runtimeConfig.model)
-    if (runtimeConfig.provider === "google") {
-      return toModelListResult(result.models.map((model) => model.replace(/^models\//, "")))
-    }
-    return result
-  }
-
-  try {
-    return await load(url, headers)
-  } catch (error) {
-    if (runtimeConfig.provider !== "cursor-cli") throw error
-    const message = error instanceof Error ? error.message : String(error)
-    if (!/authentication required|CURSOR_API_KEY|CURSOR_AUTH_TOKEN/i.test(message)) {
-      throw error
-    }
-    const endpoint = await restartCursorProxyWithAuth(runtimeConfig)
-    runtimeConfig = withCursorProxyEndpoint(runtimeConfig, endpoint)
-    const retry = buildModelsUrl(runtimeConfig)
-    return fetchCursorCliFilteredModels(retry.url, retry.headers, runtimeConfig.model)
-  }
+  const { url, headers } = buildModelsUrl(config)
+  const result = await fetchModelList(url, headers, config.model)
+  return config.provider === "google"
+    ? toModelListResult(result.models.map((model) => model.replace(/^models\//, "")))
+    : result
 }

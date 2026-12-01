@@ -1,4 +1,4 @@
-//! agy ACP v1。每个写作请求使用独立会话；工具结果由同一会话的 HTTP MCP 请求接收。
+//! Grok Build 与 agy 的 ACP v1 会话。每个写作请求使用独立会话；工具结果由同一会话的 HTTP MCP 请求接收。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::antigravity_cli::{check_acp_version, configure_agy_command, find_agy_command, read_agy_version};
+use super::antigravity_cli::{
+    check_acp_version, configure_agy_command, find_agy_command, read_agy_version,
+};
 use super::antigravity_search::SearchEvidence;
 use super::local_cli_config::resolve_home_dir;
 
@@ -27,6 +29,12 @@ pub(super) const TOOL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const MCP_NAME: &str = "qmai";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AcpProvider {
+    Grok,
+    Antigravity,
+}
 
 pub(super) struct SessionTools {
     pub url: String,
@@ -58,7 +66,7 @@ pub(super) struct Usage {
     pub total_tokens: u64,
     #[serde(alias = "cachedReadTokens")]
     pub cached_input_tokens: u64,
-    #[serde(alias = "cachedWriteTokens")]
+    #[serde(alias = "cachedWriteTokens", alias = "cacheCreationTokens")]
     pub cache_write_input_tokens: u64,
     #[serde(alias = "thoughtTokens")]
     pub reasoning_tokens: u64,
@@ -132,6 +140,11 @@ fn permission(
             }
         }
         Some(name) => name.strip_prefix("mcp_qmai_"),
+        None if call.pointer("/rawInput/variant").and_then(Value::as_str) == Some("MCPTool") => {
+            call.pointer("/rawInput/tool_name")
+                .and_then(Value::as_str)
+                .and_then(|name| name.strip_prefix("qmai__"))
+        }
         None => None,
     };
     let allowed = session_id.is_some()
@@ -155,6 +168,7 @@ fn permission(
 
 struct Acp<'a> {
     search: Option<&'a mut SearchEvidence>,
+    provider: AcpProvider,
     child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
@@ -189,21 +203,60 @@ impl Acp<'_> {
                 .write_config(home.path())
                 .map_err(|e| format!("无法设置会话 MCP 工具：{e}"))?;
         }
-        let mut child = cmd
-            .env("HOME", home.path())
+        cmd.env("HOME", home.path())
             .env("USERPROFILE", home.path())
-            .env("ANTIGRAVITY_BROWSER_TOOLS_ENABLED", "false")
+            .env("ANTIGRAVITY_BROWSER_TOOLS_ENABLED", "false");
+        Self::spawn(cmd, home, cwd, tools, AcpProvider::Antigravity)
+    }
+
+    async fn start_grok(tools: Option<SessionTools>) -> Result<Self, String> {
+        let work = tempfile::Builder::new()
+            .prefix("qmai-grok-")
+            .tempdir()
+            .map_err(|e| format!("无法创建 Grok 工作目录：{e}"))?;
+        let cwd = work.path().to_owned();
+        let path = super::grok_cli::executable().await?;
+        let mut cmd = super::grok_cli::command(&path).await;
+        cmd.args([
+            "--no-auto-update",
+            "--no-memory",
+            "--no-subagents",
+            "--disable-web-search",
+            "--deny",
+            "Bash",
+            "--deny",
+            "Read",
+            "--deny",
+            "Write",
+            "--deny",
+            "Edit",
+            "--deny",
+            "Grep",
+        ]);
+        cmd.args(["agent", "stdio"]);
+        Self::spawn(cmd, work, cwd, tools, AcpProvider::Grok)
+    }
+
+    fn spawn(
+        mut cmd: Command,
+        home: TempDir,
+        cwd: PathBuf,
+        tools: Option<SessionTools>,
+        provider: AcpProvider,
+    ) -> Result<Self, String> {
+        let mut child = cmd
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| format!("无法启动 agy acp：{e}"))?;
+            .map_err(|e| format!("无法启动 ACP 子进程：{e}"))?;
         let stdin = child.stdin.take().ok_or("ACP 缺少标准输入")?;
         let stdout = child.stdout.take().ok_or("ACP 缺少标准输出")?;
         Ok(Self {
             search: None,
+            provider,
             child,
             stdin,
             lines: BufReader::new(stdout).lines(),
@@ -234,6 +287,20 @@ impl Acp<'_> {
         params: Value,
         mut text: impl FnMut(&str),
     ) -> Result<Value, String> {
+        self.request_stream(method, params, |kind, chunk| {
+            if kind == "agent_message_chunk" {
+                text(chunk);
+            }
+        })
+        .await
+    }
+
+    async fn request_stream(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut emit: impl FnMut(&str, &str),
+    ) -> Result<Value, String> {
         self.id += 1;
         let id = self.id;
         self.write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
@@ -245,10 +312,10 @@ impl Acp<'_> {
                 .await
                 .map_err(|e| format!("读取 ACP 失败：{e}"))?
                 .ok_or_else(|| {
-                    format!("agy acp 在 {method} 完成前退出，请检查 CLI 版本及登录状态。")
+                    format!("ACP 子进程在 {method} 完成前退出，请检查 CLI 版本及登录状态。")
                 })?;
             let msg: Value =
-                serde_json::from_str(&line).map_err(|_| "agy acp 返回了无效的 JSON-RPC 消息")?;
+                serde_json::from_str(&line).map_err(|_| "ACP 子进程返回了无效的 JSON-RPC 消息")?;
             if let Some(server_method) = msg["method"].as_str() {
                 if let Some(server_id) = msg.get("id") {
                     let response = if server_method == "session/request_permission" {
@@ -272,13 +339,14 @@ impl Acp<'_> {
                     if let Some(search) = &mut self.search {
                         search.observe(update);
                     }
-                    if update["sessionUpdate"] == "agent_message_chunk"
+                    let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+                    if matches!(kind, "agent_message_chunk" | "agent_thought_chunk")
                         && update["content"]["type"] == "text"
                     {
                         if let Some(delta) =
                             update["content"]["text"].as_str().filter(|s| !s.is_empty())
                         {
-                            text(delta);
+                            emit(kind, delta);
                         }
                     }
                 }
@@ -294,15 +362,45 @@ impl Acp<'_> {
                         .to_ascii_lowercase()
                         .contains("authentication required")
                 {
-                    return Err("Antigravity CLI 需要登录，请在终端运行 agy 完成登录。".into());
+                    return Err(if self.provider == AcpProvider::Grok {
+                        "Grok Build CLI 需要登录，请在终端运行 grok login。"
+                    } else {
+                        "Antigravity CLI 需要登录，请在终端运行 agy 完成登录。"
+                    }
+                    .into());
                 }
-                return Err(format!("Antigravity ACP 调用 {method} 失败：{reason}"));
+                return Err(format!("ACP 调用 {method} 失败：{reason}"));
             }
             return msg
                 .get("result")
                 .cloned()
                 .ok_or_else(|| format!("ACP 缺少 {method} 的结果"));
         }
+    }
+
+    async fn authenticate_grok(&mut self, init: &Value) -> Result<(), String> {
+        let advertised = |id: &str| {
+            init["authMethods"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|m| m["id"] == id)
+        };
+        let method = if std::env::var_os("XAI_API_KEY").is_some() && advertised("xai.api_key") {
+            "xai.api_key"
+        } else if advertised("cached_token") {
+            "cached_token"
+        } else {
+            // 统一版也可用进程已有的 Cursor 凭据直接创建会话。
+            return Ok(());
+        };
+        self.request(
+            "authenticate",
+            json!({"methodId":method,"_meta":{"headless":true}}),
+            |_| {},
+        )
+        .await?;
+        Ok(())
     }
 
     async fn open(&mut self, model: &str) -> Result<Value, String> {
@@ -315,12 +413,20 @@ impl Acp<'_> {
             )
             .await?;
         if init["protocolVersion"] != 1 {
-            return Err("当前 agy 不支持 ACP v1，请更新 Antigravity CLI。".into());
+            return Err("当前 CLI 不支持 ACP v1，请更新后重试。".into());
+        }
+        let mut servers = Vec::new();
+        if self.provider == AcpProvider::Grok {
+            self.authenticate_grok(&init).await?;
+            if let Some(tools) = &self.tools {
+                servers.push(json!({"type":"http","name":MCP_NAME,"url":tools.url,
+                    "headers":[{"name":"Authorization","value":format!("Bearer {}", tools.token)}]}));
+            }
         }
         let session = self
             .request(
                 "session/new",
-                json!({"cwd":self.cwd,"mcpServers":[]}),
+                json!({"cwd":self.cwd,"mcpServers":servers}),
                 |_| {},
             )
             .await?;
@@ -339,12 +445,26 @@ impl Acp<'_> {
                 .and_then(Value::as_str)
                 != Some(model)
         {
-            self.request(
-                "session/set_model",
-                json!({"sessionId":self.session,"modelId":model}),
-                |_| {},
-            )
-            .await?;
+            if self.provider == AcpProvider::Grok {
+                if !grok_models(&session).iter().any(|id| id == model) {
+                    return Err(format!(
+                        "当前 Grok 账号没有模型 {model}，请在模型设置中重新拉取并选择模型。"
+                    ));
+                }
+                self.request(
+                    "session/set_config_option",
+                    json!({"sessionId":self.session,"configId":"model","value":model}),
+                    |_| {},
+                )
+                .await?;
+            } else {
+                self.request(
+                    "session/set_model",
+                    json!({"sessionId":self.session,"modelId":model}),
+                    |_| {},
+                )
+                .await?;
+            }
         }
         Ok(session)
     }
@@ -402,6 +522,94 @@ impl Acp<'_> {
             let _ = self.child.kill().await;
         }
     }
+}
+
+fn grok_models(session: &Value) -> Vec<String> {
+    let mut models: Vec<String> = session
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["modelId"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if models.is_empty() {
+        if let Some(option) = session["configOptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["id"] == "model")
+        {
+            models.extend(
+                option["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o["value"].as_str())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    models
+}
+
+#[tauri::command]
+pub async fn grok_cli_models() -> Result<Vec<String>, String> {
+    let mut acp = Acp::start_grok(None).await?;
+    let result = timeout(SETUP_TIMEOUT, acp.open("default")).await;
+    acp.close(false).await;
+    let models = grok_models(&result.map_err(|_| "Grok 模型目录查询超时")??);
+    if models.is_empty() {
+        return Err("Grok 会话未返回模型目录。".into());
+    }
+    Ok(models)
+}
+
+pub(super) async fn complete_grok(
+    model: &str,
+    prompt: Vec<Value>,
+    tools: Option<SessionTools>,
+    cancel: oneshot::Receiver<()>,
+    mut emit: impl FnMut(&str, &str),
+) -> Result<Option<Usage>, String> {
+    let mut acp = Acp::start_grok(tools).await?;
+    let work = async {
+        timeout(SETUP_TIMEOUT, acp.open(model))
+            .await
+            .map_err(|_| "Grok 建立会话超时")??;
+        if let Some(t) = &acp.tools {
+            t.enabled.store(true, Ordering::Release);
+        }
+        let params = json!({"sessionId":acp.session,"prompt":prompt});
+        let has_tools = acp.tools.is_some();
+        let mut saw_text = false;
+        let turn = acp.request_stream("session/prompt", params, |kind, text| {
+            saw_text |= kind == "agent_message_chunk" && !text.trim().is_empty();
+            emit(kind, text);
+        });
+        let reply = if has_tools {
+            turn.await?
+        } else {
+            timeout(TURN_TIMEOUT, turn)
+                .await
+                .map_err(|_| "Grok 回复超时")??
+        };
+        match reply["stopReason"].as_str() {
+            Some("end_turn") if saw_text => Ok(reply
+                .get("usage")
+                .or_else(|| reply.pointer("/_meta/usage"))
+                .and_then(|usage| serde_json::from_value(usage.clone()).ok())),
+            Some("end_turn") => Err("Grok 没有返回正文。".into()),
+            reason => Err(format!(
+                "Grok 回合提前结束：{}",
+                reason.unwrap_or("未知原因")
+            )),
+        }
+    };
+    let result = tokio::select! { biased; _ = cancel => Err("已取消 Grok 请求。".into()), result = work => result };
+    acp.close(result.is_err()).await;
+    result
 }
 
 fn input_parts(prompt: &str) -> Vec<&str> {
@@ -685,6 +893,10 @@ mod tests {
             params["toolCall"]["name"] = json!(name);
             assert_eq!(check(&params), "deny");
         }
+        params["toolCall"] = json!({"title":"qmai__save_draft","rawInput":{"variant":"MCPTool","tool_name":"qmai__save_draft"}});
+        assert_eq!(check(&params), "once");
+        params["toolCall"]["rawInput"]["variant"] = json!("Bash");
+        assert_eq!(check(&params), "deny");
         params["options"] = json!([{"kind":"allow_always","optionId":"always"}]);
         assert_eq!(
             permission(&params, None, None, false)["outcome"]["outcome"],

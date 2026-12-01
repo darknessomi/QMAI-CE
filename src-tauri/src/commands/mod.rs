@@ -1,12 +1,12 @@
-mod antigravity_acp;
-pub mod antigravity_agent;
+pub mod acp_proxy;
+pub(crate) mod acp_session;
 pub mod antigravity_cli;
 pub mod antigravity_search;
 pub mod backup;
 pub mod claude_cli;
 pub(crate) mod cli_resolver;
 pub mod codex_cli;
-pub mod cursor_cli;
+pub mod grok_cli;
 pub mod file_sync;
 pub mod fs;
 pub mod legacy_retrieval;
