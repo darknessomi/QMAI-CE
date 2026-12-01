@@ -94,8 +94,7 @@ function resolveRegisteredModel(
  * `ensurePluginProviderAuth` 现取。
  *
  * 插件的路径：借 custom preset 搬运字段（上下文窗口、推理、工具开关），
- * 但 `provider` 保持插件 id、端点取宿主分配的 `baseUrl`（写进 `customEndpoint`，
- * 与 cursor-cli 注入运行期端点同构）。
+ * `provider` 保持插件 id，`customEndpoint` 使用宿主分配的 `baseUrl`。
  */
 function resolveOverrideConfig(
   providerId: string,

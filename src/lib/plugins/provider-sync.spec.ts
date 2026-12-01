@@ -164,7 +164,7 @@ describe("syncPluginProviders", () => {
     // 被改写成 "custom" 就会用空 apiKey 发一个没有 Bearer 的请求（插件侧 401）。
     expect(resolved.provider).toBe("wb-connect")
     expect(resolved.model).toBe("glm-5.3")
-    // 宿主分配的 baseUrl 通过 customEndpoint 传给请求层（与 cursor-cli 注入运行期端点同构）。
+    // 宿主分配的 baseUrl 通过 customEndpoint 传给请求层。
     expect(resolved.customEndpoint).toBe("http://127.0.0.1:43210")
     expect(resolved.maxContextSize).toBe(1_000_000)
     expect(resolved.apiKey).toBe("")

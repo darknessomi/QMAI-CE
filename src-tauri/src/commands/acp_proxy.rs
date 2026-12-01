@@ -545,10 +545,6 @@ fn handle_connection(proxy: Arc<Proxy>, mut stream: TcpStream) {
         Err(_) => return,
     };
     let path = request.path.split('?').next().unwrap_or("").to_string();
-    if path == "/health" {
-        write_json(&mut stream, 200, &json!({"ok": true}));
-        return;
-    }
     let session_id = path.strip_prefix("/mcp/");
     let session = session_id.and_then(|id| proxy.session(id));
     let expected = match (session_id, &session) {
@@ -572,23 +568,6 @@ fn handle_connection(proxy: Arc<Proxy>, mut stream: TcpStream) {
     }
     match (request.method.as_str(), path.as_str()) {
         ("POST", "/v1/chat/completions") => handle_chat(&proxy, &request, stream),
-        ("GET", "/v1/models") if proxy.provider == AcpProvider::Grok => {
-            match tauri::async_runtime::block_on(acp_session::grok_cli_models()) {
-                Ok(models) => {
-                    let data: Vec<_> = models
-                        .into_iter()
-                        .map(|id| json!({"id":id,"object":"model"}))
-                        .collect();
-                    write_json(&mut stream, 200, &json!({"object":"list","data":data}));
-                }
-                Err(error) => write_json(&mut stream, 502, &json!({"error":{"message":error}})),
-            }
-        }
-        ("GET", "/v1/models") => write_json(
-            &mut stream,
-            200,
-            &json!({"object": "list", "data": [{"id": DEFAULT_AGENT_MODEL, "object": "model"}]}),
-        ),
         _ => write_json(
             &mut stream,
             404,
@@ -1262,20 +1241,9 @@ mod tests {
         assert_eq!(first.base_url, second.base_url);
         assert!(first.token == second.token);
         let proxy = ensure_proxy(AcpProvider::Antigravity).unwrap();
-        assert_eq!(
-            request(&proxy, "GET", "/health?fixture=true", "", ""),
-            (200, r#"{"ok":true}"#.into())
-        );
-        let (status, models) = request(&proxy, "GET", "/v1/models", &first.token, "");
-        assert_eq!(status, 200);
-        assert_eq!(
-            serde_json::from_str::<Value>(&models).unwrap()["data"][0]["id"],
-            DEFAULT_AGENT_MODEL
-        );
-        assert_eq!(
-            request(&proxy, "GET", "/v1/missing", &first.token, "").0,
-            404
-        );
+        for path in ["/health", "/v1/models"] {
+            assert_eq!(request(&proxy, "GET", path, &first.token, "").0, 404);
+        }
 
         let session = fixture_session(&proxy, "cancelled");
         let other = fixture_session(&proxy, "retained");

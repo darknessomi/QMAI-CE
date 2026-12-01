@@ -126,6 +126,7 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     suggestedContextSize: MIN_USER_LLM_CONTEXT_SIZE,
   },
   {
+    // Grok 沿用已保存配置和模型引用中的 Cursor CLI 标识。
     id: "cursor-cli",
     label: "Grok Build CLI（本地）",
     hint: "使用本机 grok 的登录状态，模型可从当前账号拉取",

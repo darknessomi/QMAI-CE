@@ -1612,8 +1612,7 @@ function openAiCompatibleLocalProxyConfig(
  *
  * 端点契约见设计 3.1：宿主分配 `baseUrl`（`http://127.0.0.1:<port>`，不含 /v1），
  * 插件必须在该地址提供 `POST /v1/chat/completions` 的 SSE 流。
- * baseUrl 走 `LlmConfig.customEndpoint`，与 cursor-cli 注入运行期端点的
- * 方式一致（T4 会把 providerConfigs[providerId].baseUrl 解析到这里）。
+ * `providerConfigs[providerId].baseUrl` 解析到 `LlmConfig.customEndpoint`。
  */
 function pluginProviderRequest(config: LlmConfig, token: string): ProviderConfig {
   const baseUrl = config.customEndpoint.trim().replace(/\/+$/, "")

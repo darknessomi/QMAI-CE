@@ -18,13 +18,13 @@ describe("chapter ingest log", () => {
       event: "fail",
       chapterNumber: 298,
       failReason: "extract_failed",
-      error: "cursor-api-proxy is not reachable",
+      error: "本地 ACP 代理连接失败",
     })
     expect(line.endsWith("\n")).toBe(true)
     expect(JSON.parse(line)).toMatchObject({
       event: "fail",
       chapterNumber: 298,
-      error: "cursor-api-proxy is not reachable",
+      error: "本地 ACP 代理连接失败",
     })
     expect(previewLlmOutput("a".repeat(10), 4)).toBe("aaaa…[truncated 6 chars]")
   })

@@ -391,7 +391,7 @@ impl Acp<'_> {
         } else if advertised("cached_token") {
             "cached_token"
         } else {
-            // 统一版也可用进程已有的 Cursor 凭据直接创建会话。
+            // 没有可用的认证方法时，让 Grok CLI 在创建会话时处理当前登录状态。
             return Ok(());
         };
         self.request(
