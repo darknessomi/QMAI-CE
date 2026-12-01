@@ -2,7 +2,7 @@ import { ResourceLink } from "../resource-link"
 import { confirmModelAction } from "@/components/uitest/models/model-confirm"
 import { ModelSecretInput } from "@/components/uitest/models/model-secret-input"
 import { useUiTestProviderBatch } from "@/components/uitest/models/provider-batch"
-import { isProviderAvailable } from "@/lib/llm-model-keys"
+import { getEffectiveSavedModels, isProviderAvailable } from "@/lib/llm-model-keys"
 import { useProviderDraft } from "@/components/uitest/models/provider-draft"
 import { useModelDraftGuard } from "@/components/uitest/models/model-draft-guard"
 import { deleteUiTestProvider } from "@/components/uitest/models/provider-save"
@@ -17,7 +17,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useWikiStore, type ProviderOverride, type ReasoningConfig, type ReasoningMode, type SavedModel } from "@/stores/wiki-store"
-import { modelOffersReasoningMode, openAiReasoningMode } from "@/lib/openai-model-capabilities"
+import { modelOffersReasoningMode, modelReasoningMode } from "@/lib/openai-model-capabilities"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { LLM_PRESETS, type LlmPreset } from "../llm-presets"
 import { ContextSizeSelector } from "../context-size-selector"
@@ -243,8 +243,9 @@ function UiTestProviderModelInput({ model, savedModels, options, failedModels, o
 }
 
 function UiTestPresetCard({ preset, expanded, onToggle, onRemoved }: { preset: LlmPreset; expanded: boolean; onToggle: () => void; onRemoved: () => void }) {
+  const isGrokProvider = preset.provider === "cursor-cli"
   const initial = useMemo<ProviderOverride>(() => ({ model: preset.defaultModel ?? "", baseUrl: preset.baseUrl, apiMode: preset.apiMode, maxContextSize: preset.suggestedContextSize ?? MIN_USER_LLM_CONTEXT_SIZE, maxOutputTokens: preset.suggestedMaxOutputTokens ?? 131072 }), [preset.id])
-  const { draft, saved, dirty, saving, status, update, save, saveSwitch, reset, setStatus } = useProviderDraft(preset.id, initial)
+  const { draft, saved, dirty, saving, status, update, save, saveSwitch, reset, setStatus } = useProviderDraft(preset.id, initial, isGrokProvider)
   const [manual, setManual] = useState("")
   const [deleting, setDeleting] = useState(false)
   const deletingRef = useRef(false)
@@ -261,13 +262,25 @@ function UiTestPresetCard({ preset, expanded, onToggle, onRemoved }: { preset: L
     catch (error) { setStatus({ error: true, text: `删除失败：${safeModelError(error, [draft.apiKey ?? "", saved?.apiKey ?? ""])}；配置和当前输入已保留。` }) }
     finally { deletingRef.current = false; setDeleting(false) }
   }
+  const savePreference = (patch: ProviderOverride) => {
+    const prefillModel = isGrokProvider && saved?.model === undefined && !saved?.savedModels?.length && draft.model === initial.model
+    return saveSwitch(prefillModel ? { ...patch, model: initial.model } : patch)
+  }
   const change = (patch: ProviderOverride) => {
-    if (Object.keys(patch).length && Object.keys(patch).every(key => ["enabled", "functionCallingEnabled", "localCliIsolation", "codexSpeedMode"].includes(key))) void saveSwitch(patch)
+    if (Object.keys(patch).length && Object.keys(patch).every(key => ["enabled", "functionCallingEnabled", "localCliIsolation", "codexSpeedMode", "grokFastMode"].includes(key))) void savePreference(patch)
     else update(patch)
   }
   return <div className="model-preset-card" data-model-provider={preset.id}>
     <fieldset disabled={saving || deleting}>
-      <PresetRow preset={preset} override={draft} isActive={false} isEnabled={enabled} isExpanded={expanded} persisted={Boolean(saved)} dirty={hasDraft} onToggleActive={() => {}} onToggleEnabled={() => void saveSwitch({ enabled: !enabled })} onToggleExpand={onToggle} onChange={change} manual={manual} onManualChange={setManual} onReasoningModeChange={mode => void saveSwitch(withOutputRoomForReasoning({ ...saved?.reasoning, mode }, saved?.maxOutputTokens ?? initial.maxOutputTokens))} />
+      <PresetRow
+        preset={preset} override={draft} isActive={false} isEnabled={enabled} isExpanded={expanded}
+        persisted={Boolean(saved)} dirty={hasDraft} onToggleActive={() => {}}
+        onToggleEnabled={() => void savePreference({ enabled: !enabled })} onToggleExpand={onToggle}
+        onChange={change} manual={manual} onManualChange={setManual}
+        onReasoningModeChange={mode => void savePreference(isGrokProvider
+          ? { reasoning: { mode } }
+          : withOutputRoomForReasoning({ ...saved?.reasoning, mode }, saved?.maxOutputTokens ?? initial.maxOutputTokens))}
+      />
     </fieldset>
     {(expanded || hasDraft || status) && <div className="model-save-footer"><div><p role="status" aria-live="polite" className={status?.error ? "model-feedback error" : "model-feedback"}>{status?.text ?? (manual.trim() ? "还有未加入列表的模型 ID，请先点击“添加”。" : hasDraft ? "有未保存修改，开关已独立保存。" : saved ? "当前配置已保存。" : "提供方模型，尚未启用。")}</p><small>测试不会自动保存。</small></div><div className="model-actions"><button type="button" className="model-icon-button danger" title="删除配置" aria-label="删除配置" disabled={saving || deleting} onClick={() => void remove()}><Trash2 /></button>{hasDraft && <button type="button" className="model-button ghost" disabled={saving || deleting} onClick={async () => { if (await confirmModelAction("放弃本项未保存修改？")) discard() }}>放弃修改</button>}<button type="button" className="model-button primary" data-guide="model.save" disabled={!hasDraft || saving || deleting || Boolean(manual.trim())} onClick={() => void saveConfig()}>{saving ? "正在保存…" : "保存配置"}</button></div></div>}
   </div>
@@ -317,6 +330,9 @@ function PresetRow({
   const codexFastEnabled = codexSpeedMode === "fast"
   const showLocalCliIsolation = preset.provider === "claude-code"
   const isGrokProvider = preset.provider === "cursor-cli"
+  const savedModels = isGrokProvider ? getEffectiveSavedModels(ov) : ov.savedModels ?? []
+  const fastEnabled = isGrokProvider ? ov.grokFastMode === true : codexFastEnabled
+  const speedLabel = t(isGrokProvider ? "settings.sections.llm.grokSpeed" : "settings.sections.llm.codexSpeed")
   const [, setTestState] = useState<ProviderTestState>({ kind: "idle" })
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [modelListState, setModelListState] = useState<ModelActionState>(null)
@@ -385,7 +401,6 @@ function PresetRow({
   }
 
   async function runSelectedModelTest() {
-    const savedModels = ov.savedModels ?? []
     const modelsToTest = savedModels.length > 0
       ? savedModels.map((m) => m.model)
       : [model]
@@ -551,15 +566,15 @@ function PresetRow({
             </div>
           )}
 
-          {preset.provider === "codex-cli" && (
+          {(preset.provider === "codex-cli" || isGrokProvider) && (
             <div className="space-y-2 rounded-md border p-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-sm font-medium">
-                    {t("settings.sections.llm.codexSpeed")}
-                  </div>
+                  <div className="text-sm font-medium">{speedLabel}</div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {codexFastEnabled
+                    {isGrokProvider
+                      ? t(fastEnabled ? "settings.sections.llm.grokSpeedFast" : "settings.sections.llm.grokSpeedStandard")
+                      : fastEnabled
                       ? t("settings.sections.llm.codexSpeedFast")
                       : t("settings.sections.llm.codexSpeedStandard")}
                   </p>
@@ -567,26 +582,26 @@ function PresetRow({
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={codexFastEnabled}
-                  aria-label={t("settings.sections.llm.codexSpeed")}
-                  onClick={() => onChange({
-                    codexSpeedMode: codexFastEnabled ? "standard" : "fast",
-                  })}
+                  aria-checked={fastEnabled}
+                  aria-label={speedLabel}
+                  onClick={() => onChange(isGrokProvider
+                    ? { grokFastMode: !fastEnabled }
+                    : { codexSpeedMode: codexFastEnabled ? "standard" : "fast" })}
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                    codexFastEnabled
+                    fastEnabled
                       ? "border-primary bg-primary"
                       : "border-muted-foreground/30 bg-muted-foreground/20 hover:bg-muted-foreground/30"
                   }`}
                 >
                   <span
                     className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm ring-1 ring-black/10 transition-transform ${
-                      codexFastEnabled ? "translate-x-4" : "translate-x-0.5"
+                      fastEnabled ? "translate-x-4" : "translate-x-0.5"
                     }`}
                   />
                 </button>
               </div>
               <p className="text-xs text-muted-foreground">
-                {t("settings.sections.llm.codexSpeedHint")}
+                {t(isGrokProvider ? "settings.sections.llm.grokSpeedHint" : "settings.sections.llm.codexSpeedHint")}
               </p>
             </div>
           )}
@@ -631,7 +646,7 @@ function PresetRow({
             manual={manual}
             onManualChange={onManualChange}
             model={model}
-            savedModels={ov.savedModels ?? []}
+            savedModels={savedModels}
             options={modelOptions}
             failedModels={modelTestState?.failedModels ?? []}
             onChange={onChange}
@@ -714,13 +729,14 @@ function PresetRow({
             />
           </div>
 
-          {preset.provider !== "cursor-cli" && preset.provider !== "antigravity-cli" && (
+          {preset.provider !== "antigravity-cli" && (
             <ReasoningControls
               modelConfig={resolvedConfig}
               value={reasoning}
               onChange={(next) => onChange(withOutputRoomForReasoning(next, maxOutputTokens))}
               onModeChange={onReasoningModeChange}
               alwaysThinks={modelAlwaysThinks(resolvedConfig)}
+              grokModelIds={isGrokProvider ? savedModels.map(item => item.model) : undefined}
             />
           )}
 
@@ -800,6 +816,7 @@ export function ReasoningControls({
   onModeChange,
   alwaysThinks = false,
   modelConfig,
+  grokModelIds,
 }: {
   modelConfig?: LlmConfig
   value: ReasoningConfig
@@ -807,10 +824,12 @@ export function ReasoningControls({
   onModeChange: (mode: ReasoningMode) => void
   /** 该模型始终思考（如智谱 GLM-5.3）：关闭档对它无效，界面上必须说清楚。 */
   alwaysThinks?: boolean
+  grokModelIds?: string[]
 }) {
   const { t } = useTranslation()
+  const isGrokProvider = modelConfig?.provider === "cursor-cli"
   const modes: { value: ReasoningMode; label: string }[] = [
-    { value: "auto", label: t("settings.sections.llm.reasoning.auto") },
+    { value: "auto", label: t(isGrokProvider ? "settings.sections.llm.reasoning.grokDefault" : "settings.sections.llm.reasoning.auto") },
     { value: "off", label: t("settings.sections.llm.reasoning.off") },
     { value: "low", label: t("settings.sections.llm.reasoning.low") },
     { value: "medium", label: t("settings.sections.llm.reasoning.medium") },
@@ -820,16 +839,28 @@ export function ReasoningControls({
     { value: "custom", label: t("settings.sections.llm.reasoning.custom") },
   ]
 
+  const availableModes = modes.filter(({ value: mode }) => {
+    if (isGrokProvider && grokModelIds?.length) {
+      return grokModelIds.some(model => modelOffersReasoningMode({ provider: "cursor-cli", model }, mode))
+    }
+    return modelOffersReasoningMode(modelConfig, mode)
+  })
+  if (availableModes.length === 0) return null
+  const activeMode = isGrokProvider
+    ? availableModes.some(mode => mode.value === value.mode) ? value.mode : "auto"
+    : modelConfig ? modelReasoningMode(modelConfig, value.mode) : value.mode
+
   return (
     <div className="space-y-2">
-      <Label>{t("settings.sections.llm.reasoning.title")}</Label>
+      <Label>{t(isGrokProvider ? "chat.reasoningDepth.label" : "settings.sections.llm.reasoning.title")}</Label>
       <div className="flex flex-wrap gap-1.5">
-        {modes.filter((m) => modelOffersReasoningMode(modelConfig, m.value)).map((m) => {
-          const active = (modelConfig ? openAiReasoningMode(modelConfig, value.mode) : value.mode) === m.value
+        {availableModes.map((m) => {
+          const active = activeMode === m.value
           return (
             <button
               key={m.value}
               type="button"
+              aria-pressed={active}
               onClick={() => onModeChange(m.value)}
               className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
                 active
@@ -865,7 +896,7 @@ export function ReasoningControls({
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        {t("settings.sections.llm.reasoning.hint")}
+        {t(isGrokProvider ? "settings.sections.llm.reasoning.grokHint" : "settings.sections.llm.reasoning.hint")}
       </p>
       {alwaysThinks && (
         <p className="text-xs text-amber-700 dark:text-amber-400">

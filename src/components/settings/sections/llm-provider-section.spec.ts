@@ -45,11 +45,10 @@ describe("LLM provider model controls", () => {
     expect(source).toContain('settings.sections.llm.codexSpeedFast')
   })
 
-  it("does not expose Cursor Fast or reasoning controls", () => {
+  it("uses the Grok preference without the retired Cursor speed setting", () => {
     expect(source).not.toContain("resolveCursorSpeedMode")
     expect(source).not.toContain("cursorSpeedMode")
-    expect(source).toContain('{preset.provider !== "cursor-cli" && preset.provider !== "antigravity-cli" && (')
-    expect(source).toContain("<ReasoningControls")
+    expect(source).toContain("grokFastMode: !fastEnabled")
   })
 
   it("renders plugin provider cards first, above configured/custom cards (v4 插件区置顶)", () => {

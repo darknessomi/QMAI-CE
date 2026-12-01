@@ -158,7 +158,7 @@ describe("QMAI model settings", () => {
     )
     expect(cursor.provider).toBe("cursor-cli")
     expect(cursor.customEndpoint).toBe("")
-    expect(cursor.model).toBe("default")
+    expect(cursor.model).toBe("grok-4.7")
     expect(cursor.apiKey).toBe("")
 
     const cursorMapped = resolveConfig(

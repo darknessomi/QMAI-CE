@@ -807,6 +807,8 @@ fn spawn_session(proxy: &Arc<Proxy>, body: &Value) -> Result<Arc<Session>, Strin
             DEFAULT_AGENT_MODEL
         })
         .to_string();
+    let grok_effort = body["reasoning_effort"].as_str().map(str::to_owned);
+    let grok_fast = body["grok_fast"].as_bool();
     let session_id = Uuid::new_v4().simple().to_string();
     let (stop, cancelled) = oneshot::channel();
     let tools_enabled = Arc::new(AtomicBool::new(false));
@@ -867,13 +869,21 @@ fn spawn_session(proxy: &Arc<Proxy>, body: &Value) -> Result<Arc<Session>, Strin
                     }
                 }
             }
-            acp_session::complete_grok(&model, blocks, acp_tools, cancelled, |kind, text| {
-                task_session.push(if kind == "agent_thought_chunk" {
-                    Event::Thought(text.to_owned())
-                } else {
-                    Event::Text(text.to_owned())
-                });
-            })
+            acp_session::complete_grok(
+                &model,
+                blocks,
+                grok_effort.as_deref(),
+                grok_fast,
+                acp_tools,
+                cancelled,
+                |kind, text| {
+                    task_session.push(if kind == "agent_thought_chunk" {
+                        Event::Thought(text.to_owned())
+                    } else {
+                        Event::Text(text.to_owned())
+                    });
+                },
+            )
             .await
         } else {
             acp_session::complete(&model, &prompt, None, acp_tools, cancelled, |text| {

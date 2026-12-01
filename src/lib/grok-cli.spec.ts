@@ -5,6 +5,8 @@ import { modelSupportsTools } from "@/lib/agent/config"
 import { getProviderConfig } from "@/lib/llm-providers"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { grokRuntimeConfig } from "@/lib/grok-cli"
+import { normalizeProviderConfigs } from "@/lib/llm-context-size"
+import { resolveModelConfig } from "@/lib/novel/model-resolver"
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 vi.mock("@/lib/platform", () => ({ isTauri: () => true }))
@@ -40,5 +42,21 @@ describe("Grok Build CLI", () => {
     expect(cfg.headers.Authorization).toBe("Bearer session-token")
     expect(runtime.model).toBe("default")
     expect((await grokRuntimeConfig({ ...base, model: "grok-4.7" })).model).toBe("grok-4.7")
+  })
+
+  it("writes the saved effort and speed to the proxy, preserving xhigh and model defaults", () => {
+    const modelKey = "cursor-cli/grok-4.7"
+    const messages = [{ role: "user" as const, content: "你好" }]
+    const build = (mode: "auto" | "xhigh", grokFastMode: boolean) => {
+      const configs = normalizeProviderConfigs({ "cursor-cli": { reasoning: { mode }, grokFastMode } })
+      const config = resolveModelConfig(modelKey, base, configs)
+      return getProviderConfig({ ...config, customEndpoint: base.customEndpoint }).buildBody
+    }
+    const fast = build("xhigh", true)
+    expect(fast(messages)).toMatchObject({ model: "grok-4.7", reasoning_effort: "xhigh", grok_fast: true })
+    expect(fast(messages, { reasoning: { mode: "off" } })).toMatchObject({ reasoning_effort: "none" })
+    const defaults = build("auto", false)(messages)
+    expect(defaults).toMatchObject({ grok_fast: false })
+    expect(defaults).not.toHaveProperty("reasoning_effort")
   })
 })

@@ -630,6 +630,8 @@ async function streamChatHeld(
   // thinking 开着却回传不了上一轮 tool-assistant 的思考时，空串/缺字段都会 400。
   // 先关 thinking 再发，比带着 "" 去撞接口更干净。
   if (
+    // Grok 的 ACP 会话保留工具调用状态，无需重发上一轮思考内容。
+    runtimeConfig.provider !== "cursor-cli" &&
     !openAiCapabilities(runtimeConfig) &&
     !isReasoningDisabled(runtimeConfig, effectiveRequestOverrides) &&
     hasUnreplayableToolAssistantReasoning(budgetedMessages)

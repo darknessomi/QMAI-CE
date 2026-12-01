@@ -108,7 +108,8 @@ export function resolveConfig(
       maxContextSize: rawMaxContextSize,
       maxOutputTokens: rawMaxOutputTokens,
       apiMode: "chat_completions",
-      reasoning,
+      reasoning: ov.reasoning ?? { mode: "auto" },
+      grokFastMode: ov.grokFastMode === true,
       localCliIsolation: false,
       functionCallingEnabled,
     }

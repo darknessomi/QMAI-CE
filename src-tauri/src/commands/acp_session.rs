@@ -423,7 +423,7 @@ impl Acp<'_> {
                     "headers":[{"name":"Authorization","value":format!("Bearer {}", tools.token)}]}));
             }
         }
-        let session = self
+        let mut session = self
             .request(
                 "session/new",
                 json!({"cwd":self.cwd,"mcpServers":servers}),
@@ -451,12 +451,7 @@ impl Acp<'_> {
                         "当前 Grok 账号没有模型 {model}，请在模型设置中重新拉取并选择模型。"
                     ));
                 }
-                self.request(
-                    "session/set_config_option",
-                    json!({"sessionId":self.session,"configId":"model","value":model}),
-                    |_| {},
-                )
-                .await?;
+                session = self.set_config_option("model", model).await?;
             } else {
                 self.request(
                     "session/set_model",
@@ -467,6 +462,42 @@ impl Acp<'_> {
             }
         }
         Ok(session)
+    }
+
+    async fn set_config_option(&mut self, id: &str, value: &str) -> Result<Value, String> {
+        self.request(
+            "session/set_config_option",
+            json!({"sessionId":self.session,"configId":id,"value":value}),
+            |_| {},
+        )
+        .await
+    }
+
+    async fn configure_grok(
+        &mut self,
+        mut config: Value,
+        effort: Option<&str>,
+        fast: Option<bool>,
+    ) -> Result<(), String> {
+        let fast = fast.map(|enabled| if enabled { "true" } else { "false" });
+        for (id, value) in [("reasoning_effort", effort), ("fast", fast)] {
+            let Some(value) = value else { continue };
+            let Some(option) = config["configOptions"]
+                .as_array()
+                .and_then(|options| options.iter().find(|option| option["id"] == id))
+            else {
+                continue;
+            };
+            // 模型和账号决定可用选项，未提供的值沿用 CLI 当前设置。
+            if option["currentValue"] != value
+                && option["options"]
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|option| option["value"] == value))
+            {
+                config = self.set_config_option(id, value).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn prompt(
@@ -569,15 +600,20 @@ pub async fn grok_cli_models() -> Result<Vec<String>, String> {
 pub(super) async fn complete_grok(
     model: &str,
     prompt: Vec<Value>,
+    effort: Option<&str>,
+    fast: Option<bool>,
     tools: Option<SessionTools>,
     cancel: oneshot::Receiver<()>,
     mut emit: impl FnMut(&str, &str),
 ) -> Result<Option<Usage>, String> {
     let mut acp = Acp::start_grok(tools).await?;
     let work = async {
-        timeout(SETUP_TIMEOUT, acp.open(model))
-            .await
-            .map_err(|_| "Grok 建立会话超时")??;
+        timeout(SETUP_TIMEOUT, async {
+            let config = acp.open(model).await?;
+            acp.configure_grok(config, effort, fast).await
+        })
+        .await
+        .map_err(|_| "Grok 建立会话超时")??;
         if let Some(t) = &acp.tools {
             t.enabled.store(true, Ordering::Release);
         }

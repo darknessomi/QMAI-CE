@@ -9,7 +9,7 @@ import {
   normalizeUserLlmContextSize,
   normalizeUserLlmMaxOutputTokens,
 } from "@/lib/llm-context-size"
-import { OPENAI_OFFICIAL_MAX_OUTPUT_TOKENS, openAiCapabilities, openAiReasoningMode, requiresOpenAiResponses } from "./openai-model-capabilities"
+import { OPENAI_OFFICIAL_MAX_OUTPUT_TOKENS, modelOffersReasoningMode, openAiCapabilities, openAiReasoningMode, requiresOpenAiResponses } from "./openai-model-capabilities"
 import type { ResponseOutputItem } from "./openai-responses-stream"
 import { RESPONSE_RESERVE_FRAC } from "./context-budget"
 import type { LlmUsage } from "./llm-usage"
@@ -791,7 +791,9 @@ function stripWireAgnosticOverrides(overrides?: RequestOverrides): Omit<
 
 function effectiveReasoning(config: LlmConfig, overrides?: RequestOverrides): ReasoningConfig {
   const reasoning = overrides?.reasoning ?? config.reasoning ?? { mode: "auto" }
-  return reasoning.mode === "xhigh" && !openAiCapabilities(config) ? { mode: "high" } : reasoning
+  return reasoning.mode === "xhigh" && config.provider !== "cursor-cli" && !openAiCapabilities(config)
+    ? { mode: "high" }
+    : reasoning
 }
 
 function applyOfficialOpenAiSampling(config: LlmConfig, body: Record<string, unknown>, reasoning: ReasoningConfig) {
@@ -1074,7 +1076,8 @@ function isPrefixedReasoningModel(model: string): boolean {
  */
 export function modelSupportsReasoningControl(config: LlmConfig): boolean {
   // These CLI transports let the local session control reasoning.
-  if (config.provider === "claude-code" || config.provider === "cursor-cli" || config.provider === "antigravity-cli") return false
+  if (config.provider === "claude-code" || config.provider === "antigravity-cli") return false
+  if (config.provider === "cursor-cli") return modelOffersReasoningMode(config, "auto")
   // Codex CLI maps the mode straight onto `turn/start.effort`.
   if (config.provider === "codex-cli" || openAiCapabilities(config)) return true
   if (config.provider === "google") return googleModelSupportsThinkingConfig(config.model)
@@ -1139,6 +1142,12 @@ function buildOpenAiCompatibleBody(
   // Pass full overrides: buildOpenAiBody strips internal/wire-agnostic
   // fields (including tools/toolChoice) then re-emits tools + tool_choice.
   const body: Record<string, unknown> = buildOpenAiBody(wiredMessages, overrides)
+  if (config.provider === "cursor-cli") {
+    const { mode } = reasoning
+    if (mode !== "auto" && mode !== "custom") body.reasoning_effort = mode === "off" ? "none" : mode
+    body.grok_fast = config.grokFastMode === true
+    return body
+  }
   if (overrides?.promptCacheKey && supportsPromptCacheRouting(config)) body.prompt_cache_key = overrides.promptCacheKey
   if (
     config.provider === "openai"

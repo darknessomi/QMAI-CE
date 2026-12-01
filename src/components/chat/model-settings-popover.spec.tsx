@@ -193,6 +193,16 @@ describe("ModelSettingsPopover", () => {
     expect(disabled).toHaveLength(1)
   })
 
+  it("Grok 聊天档位可以从模型默认切换到极高", async () => {
+    useWikiStore.setState({ providerConfigs: { "cursor-cli": { model: "grok-4.7" } } })
+    const section = render("cursor-cli", "grok-4.7").querySelector("section")!
+    expect(section.querySelector('[aria-pressed="true"]')?.textContent).toBe("模型默认")
+    const xhigh = Array.from(section.querySelectorAll("button")).find((button) => button.textContent === "极高")!
+    await act(async () => xhigh.click())
+    expect(xhigh.getAttribute("aria-pressed")).toBe("true")
+    expect(useWikiStore.getState().providerConfigs["cursor-cli"].reasoning).toEqual({ mode: "xhigh" })
+  })
+
   it("落盘失败时给出中文报错，且不改动运行配置", async () => {
     vi.mocked(saveProviderConfigs).mockRejectedValueOnce(new Error("磁盘写入失败"))
     const host = render()

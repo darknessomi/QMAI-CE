@@ -58,6 +58,50 @@ it.each([false, true])("全部思考模式按钮即时生效，关闭不缩减�
     expect(button(card, "保存配置").disabled).toBe(true)
   }
 })
+it("Grok 设置即时保存思考深度和 Fast，可以恢复默认档和标准速度", async () => {
+  const id = "cursor-cli"
+  useWikiStore.setState({ providerConfigs: { [id]: { enabled: true, model: "grok-4.7" } } })
+  ;({ host, unmount } = await mountModel(<LlmProviderSection />))
+  const card = host.querySelector<HTMLElement>('[data-model-provider="cursor-cli"]')!
+  await act(async () => card.querySelector<HTMLButtonElement>(".model-provider-title")!.click())
+  const fast = card.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Grok Fast 模式"]')!
+  expect(fast.getAttribute("aria-checked")).toBe("false")
+  expect(button(card, "模型默认").getAttribute("aria-pressed")).toBe("true")
+  await click(card, "极高")
+  await act(async () => fast.click())
+  expect(button(card, "极高").getAttribute("aria-pressed")).toBe("true")
+  expect(fast.getAttribute("aria-checked")).toBe("true")
+  expect(useWikiStore.getState().providerConfigs[id]).toMatchObject({ reasoning: { mode: "xhigh" }, grokFastMode: true })
+  await click(card, "模型默认")
+  await act(async () => fast.click())
+  expect(useWikiStore.getState().providerConfigs[id]).toMatchObject({ reasoning: { mode: "auto" }, grokFastMode: false })
+})
+it("仅选择 Composer 2.5 时显示 Fast，加入 Grok 4.7 后开放思考深度", async () => {
+  const id = "cursor-cli"
+  const initialGrok = { enabled: true, model: "composer-2.5" }
+  useWikiStore.setState({ providerConfigs: { [id]: initialGrok } })
+  ;({ host, unmount } = await mountModel(<LlmProviderSection />))
+  const card = host.querySelector<HTMLElement>('[data-model-provider="cursor-cli"]')!
+  await act(async () => card.querySelector<HTMLButtonElement>(".model-provider-title")!.click())
+  expect(button(card, "Grok Fast 模式").getAttribute("aria-checked")).toBe("false")
+  expect(card.querySelector('[aria-label="移除模型composer-2.5"]')).not.toBeNull()
+  expect(card.querySelector('[aria-label="移除模型grok-4.7"]')).toBeNull()
+  expect(card.textContent).not.toContain("思考深度")
+  await changeInput(card, "模型", "grok-4.7")
+  await click(card, "添加")
+  expect(card.textContent).toContain("思考深度")
+  expect(button(card, "极高").disabled).toBe(false)
+})
+it("新建 Grok 提供方时预填 grok-4.7，启用后该模型可用于写作", async () => {
+  ;({ host, unmount } = await mountModel(<LlmProviderSection />))
+  await click(host, "＋ 添加提供方")
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-guide="model.preset.cursor-cli"]')!.click())
+  const card = host.querySelector<HTMLElement>('[data-model-provider="cursor-cli"]')!
+  expect(card.querySelector('[aria-label="移除模型grok-4.7"]')).not.toBeNull()
+  expect(button(card, "保存配置").disabled).toBe(false)
+  await act(async () => card.querySelector<HTMLButtonElement>('button[role="switch"]')!.click())
+  expect(useWikiStore.getState().providerConfigs["cursor-cli"]).toMatchObject({ model: "grok-4.7", enabled: true })
+})
 it.each([false, true])("思考模式联动落盘失败时配置与输出预算一起回滚，其他草稿保留，自定义=%s", async custom => {
   const id = custom ? "custom-test" : "openai"
   useWikiStore.setState({ activePresetId: id })

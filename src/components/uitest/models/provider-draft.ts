@@ -42,7 +42,7 @@ export function useProviderDraft(id: string, defaults: ProviderOverride, newReco
     } catch (error) { setStatus({ error: true, text: `保存失败：${safeModelError(error, [submitted.apiKey ?? ""])}；当前输入已保留，请重试。` }); return false }
     finally { savingRef.current = false; setSaving(false) }
   }
-  const saveSwitch = async (patch: Pick<ProviderOverride, "enabled" | "functionCallingEnabled" | "localCliIsolation" | "codexSpeedMode" | "reasoning" | "maxOutputTokens">) => {
+  const saveSwitch = async (patch: Pick<ProviderOverride, "model" | "enabled" | "functionCallingEnabled" | "localCliIsolation" | "codexSpeedMode" | "grokFastMode" | "reasoning" | "maxOutputTokens">) => {
     if (savingRef.current) return false
     savingRef.current = true; setSaving(true); setStatus(null)
     const submitted = { ...baseline.current, ...patch }

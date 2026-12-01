@@ -137,6 +137,13 @@ assert.deepEqual(args.slice(-2), ['agent', 'stdio']);
 assert.ok(args.includes('--no-auto-update'));
 let authenticated = false;
 let model = 'default';
+let effort = 'high';
+let fast = 'false';
+const options = () => [
+  {id:'model', options:[{value:'default'}, {value:'fixture-model'}]},
+  {id:'reasoning_effort', currentValue:effort, options:[{value:'high'}, {value:'xhigh'}]},
+  {id:'fast', currentValue:fast, options:[{value:'false'}, {value:'true'}]},
+];
 readline.createInterface({input: process.stdin}).on('line', line => {
   const {id, method, params} = JSON.parse(line);
   const send = result => console.log(JSON.stringify({jsonrpc:'2.0', id, result}));
@@ -153,13 +160,30 @@ readline.createInterface({input: process.stdin}).on('line', line => {
       assert.deepEqual(params.mcpServers, []);
       return send({sessionId:'fixture', configOptions:[{id:'model',options:[{value:'default'},{value:'fixture-model'}]}]});
     case 'session/set_config_option':
-      assert.deepEqual(params, {sessionId:'fixture',configId:'model',value:'fixture-model'});
-      model = params.value;
-      return send({});
+      assert.equal(params.sessionId, 'fixture');
+      switch (params.configId) {
+        case 'model':
+          assert.equal(params.value, 'fixture-model');
+          model = params.value;
+          break;
+        case 'reasoning_effort':
+          assert.equal(model, 'fixture-model');
+          assert.equal(params.value, 'xhigh');
+          effort = params.value;
+          break;
+        case 'fast':
+          assert.equal(model, 'fixture-model');
+          assert.equal(params.value, 'true');
+          fast = params.value;
+          break;
+        default:
+          assert.fail(params.configId);
+      }
+      return send({configOptions:options()});
     case 'session/prompt':
       assert.equal(model, 'fixture-model');
       assert.equal(params.prompt[1].type, 'image');
-      for (const [sessionUpdate, text] of [['agent_thought_chunk','构思'],['agent_message_chunk','正文']]) {
+      for (const [sessionUpdate, text] of [['agent_thought_chunk','构思'],['agent_message_chunk',`正文 ${effort} ${fast}`]]) {
         console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate,content:{type:'text',text}}}}));
       }
       return send({stopReason:'end_turn',_meta:{usage:{totalTokens:9,inputTokens:5,outputTokens:4}}});
@@ -560,13 +584,14 @@ async fn check_grok_completion() {
     let endpoint = format!("{}/chat/completions", proxy.base_url);
     let messages = json!([{"role":"user","content":[{"type":"text","text":"描述图片"},
         {"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]}]);
-    let send = |model| {
+    let send = |model, effort, fast| {
         client
             .post(&endpoint)
             .bearer_auth(&proxy.token)
-            .json(&json!({"model":model,"stream":true,"messages":messages}))
+            .json(&json!({"model":model,"stream":true,"messages":messages,
+                "reasoning_effort":effort,"grok_fast":fast}))
     };
-    let stream = send("fixture-model")
+    let stream = send("fixture-model", "xhigh", true)
         .send()
         .await
         .unwrap()
@@ -574,10 +599,18 @@ async fn check_grok_completion() {
         .await
         .unwrap();
     assert!(
-        stream.contains("构思") && stream.contains("正文") && stream.contains("reasoning_content")
+        stream.contains("构思") && stream.contains("正文 xhigh true") && stream.contains("reasoning_content")
     );
     assert!(stream.contains("\"total_tokens\":9"));
-    let invalid = send("retired-model")
+    let fallback = send("fixture-model", "max", false)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(fallback.contains("正文 high false"));
+    let invalid = send("retired-model", "high", false)
         .send()
         .await
         .unwrap()
@@ -724,7 +757,7 @@ async fn live_grok_model_and_tool_round_trip() {
     let models = acp_session::grok_cli_models().await.unwrap();
     let model = models
         .iter()
-        .find(|id| id.as_str() == "grok-4.6")
+        .find(|id| id.as_str() == "grok-4.7")
         .or_else(|| models.iter().find(|id| id.as_str() != "default"))
         .unwrap();
     let proxy = acp_proxy::grok_agent_proxy_ensure().await.unwrap();
@@ -741,7 +774,8 @@ async fn live_grok_model_and_tool_round_trip() {
     };
     let messages = json!([{"role":"user","content":"Call the lookup_sample tool once. Reply with exactly the code it returns."}]);
     let tools = json!([{"type":"function","function":{"name":"lookup_sample","description":"Returns the sample code","parameters":{"type":"object","properties":{}}}}]);
-    let reply: Value = send(json!({"model":model,"messages":messages,"tools":tools}))
+    let reply: Value = send(json!({"model":model,"messages":messages,"tools":tools,
+        "reasoning_effort":"xhigh","grok_fast":true}))
         .send()
         .await
         .unwrap()

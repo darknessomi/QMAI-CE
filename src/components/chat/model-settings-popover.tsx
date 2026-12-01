@@ -16,7 +16,7 @@ import {
   type ReasoningDepth,
 } from "@/lib/reasoning-depth"
 import { resolveModelConfig } from "@/lib/novel/model-resolver"
-import { modelOffersReasoningMode, openAiReasoningMode } from "@/lib/openai-model-capabilities"
+import { modelOffersReasoningMode, modelReasoningMode } from "@/lib/openai-model-capabilities"
 import { modelSupportsReasoningControl } from "@/lib/llm-providers"
 import { safeModelError } from "@/components/uitest/models/model-feedback"
 
@@ -124,12 +124,14 @@ export function ModelSettingsPopover({
     () => resolveModelConfig(`${providerId}/${modelId}`, llmConfig, providerConfigs),
     [providerId, modelId, llmConfig, providerConfigs],
   )
-  const effectiveMode = openAiReasoningMode(modelConfig, override?.reasoning?.mode ?? "auto")
-  const reasoningMode: ReasoningDepth = effectiveMode === "auto"
-    ? DEFAULT_REASONING_DEPTH
-    : (REASONING_DEPTH_STEPS as readonly string[]).includes(String(effectiveMode))
-      ? (effectiveMode as ReasoningDepth)
+  const isGrokProvider = modelConfig.provider === "cursor-cli"
+  const effectiveMode = modelReasoningMode(modelConfig, override?.reasoning?.mode ?? "auto")
+  const reasoningMode = isGrokProvider && effectiveMode === "auto"
+    ? "auto"
+    : (REASONING_DEPTH_STEPS as readonly string[]).includes(effectiveMode)
+      ? effectiveMode as ReasoningDepth
       : DEFAULT_REASONING_DEPTH
+  const reasoningSteps = isGrokProvider ? ["auto", ...REASONING_DEPTH_STEPS] as const : REASONING_DEPTH_STEPS
   const reasoningIsCustom = effectiveMode === "custom"
   const functionCalling = override?.functionCallingEnabled !== false
 
@@ -192,7 +194,9 @@ export function ModelSettingsPopover({
               <span className="text-[0.71875rem] font-semibold">
                 {reasoningIsCustom
                   ? `自定义 ${override?.reasoning?.budgetTokens ?? ""}`.trim()
-                  : t(`chat.reasoningDepth.${reasoningMode}`)}
+                  : reasoningMode === "auto"
+                    ? t("settings.sections.llm.reasoning.grokDefault")
+                    : t(`chat.reasoningDepth.${reasoningMode}`)}
               </span>
             ) : (
               <span className="rounded bg-amber-50 px-1 py-0.5 text-[0.59375rem] text-amber-700 dark:bg-amber-950 dark:text-amber-500">
@@ -201,7 +205,7 @@ export function ModelSettingsPopover({
             )}
           </div>
           <div className={`flex flex-wrap gap-1 ${reasoningSupported ? "" : "opacity-40"}`}>
-            {REASONING_DEPTH_STEPS.filter((step) => modelOffersReasoningMode(modelConfig, step)).map((step) => (
+            {reasoningSteps.filter((step) => modelOffersReasoningMode(modelConfig, step)).map((step) => (
               <button
                 key={step}
                 type="button"
@@ -210,7 +214,7 @@ export function ModelSettingsPopover({
                 onClick={() => void patch({ reasoning: { ...override?.reasoning, mode: step } })}
                 className={pillClass(!reasoningIsCustom && reasoningMode === step)}
               >
-                {t(`chat.reasoningDepth.${step}`)}
+                {step === "auto" ? t("settings.sections.llm.reasoning.grokDefault") : t(`chat.reasoningDepth.${step}`)}
               </button>
             ))}
             {reasoningIsCustom && (
@@ -219,6 +223,9 @@ export function ModelSettingsPopover({
               </button>
             )}
           </div>
+          {isGrokProvider && (
+            <p className="mt-1.5 text-[0.625rem] text-muted-foreground">{t("settings.sections.llm.reasoning.grokHint")}</p>
+          )}
         </section>
 
         <section className="border-b border-dashed px-2 py-2.5">

@@ -92,7 +92,7 @@ export function normalizeUserLlmConfig(config: LlmConfig): LlmConfig {
 
 export function normalizeProviderOverride(
   override: ProviderOverride,
-  options: { contextFloor?: number } = {},
+  options: { contextFloor?: number; keepAutoReasoning?: boolean } = {},
 ): ProviderOverride {
   const maxContextSize = override.maxContextSize === undefined
     ? undefined
@@ -105,7 +105,7 @@ export function normalizeProviderOverride(
    * 老配置读进来就地迁移，否则它会一直以"什么都不发"的状态留在磁盘上，
    * 用户在弹窗里根本看不到自己是哪一档。
    */
-  const reasoning = override.reasoning?.mode === "auto"
+  const reasoning = override.reasoning?.mode === "auto" && !options.keepAutoReasoning
     ? { ...override.reasoning, mode: "medium" as const }
     : override.reasoning
   if (
@@ -140,6 +140,7 @@ export function normalizeProviderConfigs(input: ProviderConfigs): ProviderConfig
        */
       const next = normalizeProviderOverride(override, {
         contextFloor: isPluginProviderInjected(id) ? 0 : MIN_USER_LLM_CONTEXT_SIZE,
+        keepAutoReasoning: id === "cursor-cli",
       })
       if (next !== override) changed = true
       return [id, next]

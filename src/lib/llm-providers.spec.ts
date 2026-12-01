@@ -898,13 +898,15 @@ describe("modelSupportsReasoningControl", () => {
       model: "sonnet",
     }))).toBe(false)
     expect(modelSupportsReasoningControl(customConfig({
-      provider: "cursor-cli",
-      model: "gpt-5.4",
-    }))).toBe(false)
-    expect(modelSupportsReasoningControl(customConfig({
       provider: "antigravity-cli",
       model: "gemini-3.8-flash-high",
     }))).toBe(false)
+  })
+
+  it("offers Grok CLI thinking depth for supported models, with speed-only Composer 2.5", () => {
+    expect(modelSupportsReasoningControl(customConfig({ provider: "cursor-cli", model: "grok-4.7" }))).toBe(true)
+    expect(modelSupportsReasoningControl(customConfig({ provider: "cursor-cli", model: "gpt-5.4" }))).toBe(true)
+    expect(modelSupportsReasoningControl(customConfig({ provider: "cursor-cli", model: "composer-2.5" }))).toBe(false)
   })
 
   it("offers the control for Codex CLI, which maps the mode onto turn effort", () => {

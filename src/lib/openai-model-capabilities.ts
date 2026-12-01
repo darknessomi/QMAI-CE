@@ -32,8 +32,26 @@ export function openAiReasoningMode(config: Pick<LlmConfig, "provider" | "model"
 }
 
 export function modelOffersReasoningMode(config: Pick<LlmConfig, "provider" | "model"> | undefined, mode: ReasoningMode): boolean {
+  if (config?.provider === "cursor-cli") {
+    switch (config.model) {
+      case "composer-2.5":
+        return false
+      case "grok-4.5":
+      case "grok-4.6":
+      case "grok-4.7":
+        return mode === "auto" || mode === "low" || mode === "medium" || mode === "high"
+          || (mode === "xhigh" && config.model !== "grok-4.5")
+      default:
+        return mode !== "custom"
+    }
+  }
   if (!config || !openAiCapabilities(config)) return mode !== "xhigh"
   return mode === openAiReasoningMode(config, mode)
+}
+
+export function modelReasoningMode(config: Pick<LlmConfig, "provider" | "model">, mode: ReasoningMode): ReasoningMode {
+  if (config.provider === "cursor-cli") return modelOffersReasoningMode(config, mode) ? mode : "auto"
+  return openAiReasoningMode(config, mode)
 }
 
 export function requiresOpenAiResponses(config: LlmConfig, overrides?: RequestOverrides, messages?: readonly ChatMessage[]): boolean {

@@ -130,9 +130,9 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     label: "Grok Build CLI（本地）",
     hint: "使用本机 grok 的登录状态，模型可从当前账号拉取",
     provider: "cursor-cli",
-    defaultModel: "default",
+    defaultModel: "grok-4.7",
     apiMode: "chat_completions",
-    suggestedModels: ["default"],
+    suggestedModels: ["grok-4.7", "default"],
     suggestedContextSize: MIN_USER_LLM_CONTEXT_SIZE,
   },
   {
