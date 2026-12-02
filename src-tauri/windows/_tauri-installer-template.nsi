@@ -142,12 +142,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"
 !endif
 
-; Enable header images for installer and uninstaller pages when either image is configured.
-!if "${HEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE
-!else if "${UNINSTALLERHEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE
-!endif
+; Use the default NSIS header image when no custom bitmap is configured.
+!define MUI_HEADERIMAGE
 
 ; Installer header image
 !if "${HEADERIMAGE}" != ""

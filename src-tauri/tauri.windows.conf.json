@@ -11,10 +11,7 @@
         "languages": ["SimpChinese"],
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico",
-        "sidebarImage": "windows/installer-sidebar.bmp",
-        "headerImage": "windows/installer-header.bmp",
-        "uninstallerHeaderImage": "windows/installer-header.bmp"
+        "uninstallerIcon": "icons/icon.ico"
       }
     }
   }
