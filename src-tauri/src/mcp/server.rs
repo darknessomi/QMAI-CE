@@ -109,6 +109,10 @@ fn handle_connection(
     token: &str,
     call_tool: &dyn Fn(&Value) -> Result<Value, String>,
 ) -> Result<(), String> {
+    // macOS 上，接受的连接会继承监听套接字的非阻塞模式。
+    stream
+        .set_nonblocking(false)
+        .map_err(|error| format!("无法设置 MCP 连接的阻塞模式：{error}"))?;
     if let Err(error) = ensure_loopback(peer.ip()) {
         write_http(&mut stream, 403, &jsonrpc_error(Value::Null, &error).to_string())?;
         return Ok(());
@@ -228,6 +232,7 @@ pub fn write_http(stream: &mut TcpStream, status: u16, body: &str) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::ErrorKind;
 
     fn http_post(port: u16, token: Option<&str>, body: &str) -> String {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -243,6 +248,37 @@ mod tests {
         let mut response = String::new();
         let _ = stream.read_to_string(&mut response);
         response
+    }
+
+    #[test]
+    fn loopback_server_waits_for_request_after_accepting_connection() {
+        let server = start_with(Arc::new(|_| Ok(Value::Null))).unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let read = stream.read(&mut [0_u8; 1]);
+        assert!(
+            matches!(&read, Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)),
+            "发送 MCP 请求前，连接应继续等待，实际读取结果为 {read:?}"
+        );
+
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        write!(
+            stream,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
+            server.token(),
+            body.len(),
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("writing_conversation"));
+        server.stop();
     }
 
     #[test]
