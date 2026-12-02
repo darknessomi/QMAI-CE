@@ -73,7 +73,7 @@
 
 | 平台 | 系统要求 |
 | --- | --- |
-| Windows | Windows 11 桌面版（内部版本 22000 起），x64 处理器须支持 x86-64-v3（含 AVX2），并安装 WebView2 运行时。 |
+| Windows | Windows 11 桌面版（内部版本 22000 起），需要 Microsoft Edge WebView2 运行时。x64 系统可直接运行，ARM64 系统通过 Windows 的 x64 转译运行。 |
 | macOS | macOS 13 Ventura 或更高版本，仅支持 Apple Silicon（M1 及后续芯片）。 |
 | Linux | Ubuntu 22.04 或更高版本，x86_64 处理器须支持 x86-64-v2（含 SSE4.2），运行环境需提供 glibc 2.35 或更高版本及 WebKitGTK 4.1。 |
 

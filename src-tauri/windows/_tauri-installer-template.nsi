@@ -452,13 +452,7 @@ Function .onInit
   ${IfNot} ${AtLeastBuild} 22000
   ${OrIf} ${IsServerOS}
   ${OrIfNot} ${RunningX64}
-    StrCpy $0 "${PRODUCTNAME}需要 Windows 11 x64 桌面版（内部版本 22000 或更高）。"
-  ${Else}
-    ; PF_AVX2_INSTRUCTIONS_AVAILABLE，在运行 x86-64-v3 主程序之前检查。
-    System::Call 'kernel32::IsProcessorFeaturePresent(i 40) i.r1'
-    ${If} $1 = 0
-      StrCpy $0 "此处理器缺少 AVX2。${PRODUCTNAME}需要支持 x86-64-v3 的处理器。"
-    ${EndIf}
+    StrCpy $0 "${PRODUCTNAME}需要 Windows 11 桌面版（内部版本 22000 或更高），支持 x64 和通过转译运行的 ARM64。"
   ${EndIf}
   ${If} $0 != ""
     ${If} $PassiveMode != 1

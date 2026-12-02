@@ -1,11 +1,11 @@
-//! Windows 11 客户端使用 x86-64-v3。安装器在启动优化过的程序之前筛查 AVX2。
+//! Windows 11 客户端使用通用 x86-64 基线，兼容 ARM64 系统的 x64 转译。
 //! Linux x86_64 保留 x86-64-v2。
 
 #[cfg(all(windows, not(target_arch = "x86_64")))]
 compile_error!("Windows 仅支持 x64 构建。");
 
-#[cfg(all(windows, target_arch = "x86_64", not(target_feature = "avx2")))]
-compile_error!("Windows x64 构建需要 x86-64-v3，请使用 src-tauri/.cargo/config.toml 的编译配置。");
+#[cfg(all(windows, target_arch = "x86_64", target_feature = "avx"))]
+compile_error!("Windows x64 构建必须兼容 Windows 11 ARM64 转译，请使用 src-tauri/.cargo/config.toml 的通用 x86-64 编译配置。");
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_feature = "avx2"))]
 compile_error!("Linux x64 构建请保持 -C target-cpu=x86-64-v2。");

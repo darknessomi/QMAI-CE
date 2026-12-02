@@ -79,6 +79,18 @@ const FOUR_POINT_FIVE_ZERO_ZH: string[] = [
   "为会员用户提供更好的使用体验和额度管理能力。",
 ];
 
+const FOUR_POINT_EIGHT_SIX_ZH: string[] = [
+  "Windows x64 安装包移除 AVX2 要求，可在 Windows 11 ARM64 上通过系统的 x64 转译运行。仍需 Microsoft Edge WebView2 运行时。",
+  "Grok Build CLI 支持选择思考深度和开启 Fast 模式，可在模型设置及对话模型面板调整。",
+  "清理 Cursor CLI 遗留入口和无用的 ACP 代理路由。",
+];
+
+const FOUR_POINT_EIGHT_SIX_CHANGELOG: ChangelogEntry = {
+  version: "4.8.6",
+  date: "2026-12-02",
+  highlights: { en: FOUR_POINT_EIGHT_SIX_ZH, zh: FOUR_POINT_EIGHT_SIX_ZH },
+};
+
 const FOUR_POINT_EIGHT_FIVE_ZH: string[] = [
   "本地 Cursor CLI 已切换到 Grok Build CLI。可在模型设置中拉取当前账号的模型，用于对话、章节写作和工具调用。",
   "修复 Grok 把执行说明粘在章标题前的问题，生成后的章节可直接保存到章节库。",
@@ -2333,6 +2345,8 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
    * 才是「当前版本发布说明」的取数口 —— 漏了这里，发布说明会退化成
    * 一行「QMAI x.y.z 发布版本」，scripts/release-notes.spec.mjs 会拦下来。
    */
+  if (version === FOUR_POINT_EIGHT_SIX_CHANGELOG.version)
+    return [FOUR_POINT_EIGHT_SIX_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_FIVE_CHANGELOG.version)
     return [FOUR_POINT_EIGHT_FIVE_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_FOUR_CHANGELOG.version)
@@ -2546,6 +2560,7 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
 
 export function allChangelog(): ChangelogEntry[] {
   return [
+    FOUR_POINT_EIGHT_SIX_CHANGELOG,
     FOUR_POINT_EIGHT_FIVE_CHANGELOG,
     FOUR_POINT_EIGHT_FOUR_CHANGELOG,
     FOUR_POINT_EIGHT_THREE_CHANGELOG,
