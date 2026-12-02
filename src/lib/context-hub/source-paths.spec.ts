@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   classifyContextSourcePath,
   getDataSourceKinds,
+  normalizeContextPath,
   sortContextSourcePaths,
 } from "./source-paths"
 
@@ -42,6 +43,13 @@ describe("context source paths", () => {
       "E:/Novel/wiki/outlines/a.md",
       "E:/Novel/wiki/outlines/z.md",
     ])
+  })
+
+  it("keeps network share paths usable when indexing chapter files", () => {
+    const root = String.raw`\\server\share\小说`
+    const chapter = normalizeContextPath(`${root}\\QM\\chapters\\001.md`)
+    expect(chapter).toBe("//server/share/小说/QM/chapters/001.md")
+    expect(classifyContextSourcePath(root, chapter)).toBe("chapter")
   })
 
   it("maps data sources to only their relevant source kinds", () => {

@@ -1,6 +1,6 @@
 /**
- * Normalize a path to use forward slashes (works on both macOS and Windows).
- * Windows APIs accept forward slashes, so normalizing to / is safe everywhere.
+ * Normalize separators for frontend paths. The native filesystem layer
+ * restores backslashes for Windows UNC and extended-length paths.
  */
 export function normalizePath(p: string): string {
   return p.replace(/\\/g, "/")
@@ -65,10 +65,9 @@ export function isVersionedWikiPath(path: string): boolean {
  * Join path segments with forward slashes.
  */
 export function joinPath(...segments: string[]): string {
-  return segments
-    .map((s) => s.replace(/\\/g, "/"))
-    .join("/")
-    .replace(/\/+/g, "/")
+  const normalized = segments.map(normalizePath)
+  const networkPrefix = /^\/\/[^/]/.test(normalized[0] ?? "") ? "/" : ""
+  return networkPrefix + normalized.join("/").replace(/\/+/g, "/")
 }
 
 /**

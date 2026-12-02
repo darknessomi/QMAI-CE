@@ -1,3 +1,4 @@
+import { joinPath } from "@/lib/path-utils"
 import type { ContextSourceKind } from "./types"
 
 const DATA_SOURCE_KINDS: Record<string, ContextSourceKind[]> = {
@@ -24,7 +25,7 @@ const DATA_SOURCE_KINDS: Record<string, ContextSourceKind[]> = {
 }
 
 export function normalizeContextPath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/$/, "")
+  return joinPath(path).replace(/\/$/, "")
 }
 
 export function classifyContextSourcePath(projectPath: string, path: string): ContextSourceKind {

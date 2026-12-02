@@ -8,7 +8,7 @@ import { AgentMcpSection } from "./agent-mcp-section"
 
 const boundary = vi.hoisted(() => ({
   invoke: vi.fn(), pickDirectory: vi.fn(), openDoc: vi.fn(), openPath: vi.fn(),
-  store: { get: vi.fn(), set: vi.fn() }, clipboard: vi.fn(),
+  store: { get: vi.fn(), set: vi.fn() }, clipboard: vi.fn(), readFile: vi.fn(),
 }))
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...await original<typeof import("@tauri-apps/api/core")>(), invoke: boundary.invoke,
@@ -22,6 +22,7 @@ vi.mock("@/lib/web-store", () => ({ getStore: async () => boundary.store }))
 vi.mock("@/commands/fs", async (original) => ({
   ...await original<typeof import("@/commands/fs")>(),
   ...(await import("@/test-helpers/fs-temp")).realFs,
+  readFile: boundary.readFile,
 }))
 
 let files: Awaited<ReturnType<typeof createTempProject>>
@@ -60,6 +61,7 @@ beforeEach(async () => {
   files = await createTempProject("mcp-settings")
   skillDir = `${files.path}/bundle/skills/qmai-mcp`
   await writeFileRaw(`${skillDir}/SKILL.md`, skill)
+  boundary.readFile.mockReset().mockImplementation(realFs.readFile)
   host = document.createElement("div")
   document.body.append(host)
   root = createRoot(host)
@@ -109,6 +111,22 @@ describe("外部 Agent 服务设置", () => {
     expect(host.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false")
     expect(host.textContent).toContain("配置存储不可用")
     expect(boundary.invoke).not.toHaveBeenCalledWith("mcp_set_enabled", expect.anything())
+  })
+
+  it("能从 Windows 安装目录读取 Skill 并启用三个按钮", async () => {
+    skillDir = String.raw`\\?\C:\QMaiWrite CE\_up_\skills\qmai-mcp`
+    boundary.readFile.mockImplementation(async (path: string) => {
+      if (path === "//?/C:/QMaiWrite CE/_up_/skills/qmai-mcp/SKILL.md") return skill
+      throw new Error(`Windows 路径无效：${path}`)
+    })
+
+    await mount()
+    await expect.poll(async () => {
+      await act(async () => {})
+      return ["复制", "导出 Skill", "复制 Skill 安装提示词"].map((label) => findButton(label)?.disabled)
+    }).toEqual([false, false, false])
+    await click("复制 Skill 安装提示词")
+    expect(boundary.clipboard).toHaveBeenCalledWith(expect.stringContaining(skillDir))
   })
 
   it("从随包文件读取版本，生成复制内容并导出到选中的临时目录", async () => {

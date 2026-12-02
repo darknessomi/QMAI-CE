@@ -39,39 +39,41 @@ pub fn set_resource_dir_hint(dir: std::path::PathBuf) {
 /// Replace **all** path segments matching `from` with `to`.
 /// Used when the path may contain multiple legacy directory names
 /// (e.g. `wiki/outlines/1/wiki/chapters/xxx.md` → `QM/outlines/1/QM/chapters/xxx.md`).
-fn replace_all_path_segments(path: &str, from: &str, to: &str) -> Option<String> {
-    let parts: Vec<&str> = path.split('/').collect();
+fn replace_all_path_segments(path: &str, separator: &str, from: &str, to: &str) -> Option<String> {
     let mut changed = false;
-    let replaced: Vec<String> = parts
-        .iter()
+    let replaced: Vec<&str> = path
+        .split(separator)
         .map(|part| {
-            if *part == from {
+            if part == from {
                 changed = true;
-                to.to_string()
+                to
             } else {
-                part.to_string()
+                part
             }
         })
         .collect();
     if changed {
-        Some(replaced.join("/"))
+        Some(replaced.join(separator))
     } else {
         None
     }
 }
 
 pub(crate) fn resolve_project_storage_path(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
+    // UNC 和 \\?\ 扩展路径进入 Windows 文件系统前必须恢复原生分隔符。
+    let windows_prefixed = cfg!(windows) && (path.starts_with("//") || path.starts_with(r"\\"));
+    let (source_separator, separator) = if windows_prefixed { ('/', "\\") } else { ('\\', "/") };
+    let normalized = path.replace(source_separator, separator);
 
     // 先尝试把旧版元数据目录名替换为 .qmai（可能有多个嵌套）
-    if let Some(candidate) = replace_all_path_segments(&normalized, LEGACY_META_DIR, META_DIR) {
+    if let Some(candidate) = replace_all_path_segments(&normalized, separator, LEGACY_META_DIR, META_DIR) {
         if Path::new(&candidate).exists() || !Path::new(&normalized).exists() {
             return candidate;
         }
     }
 
     // 再尝试替换所有 wiki → QM（可能有多个嵌套）
-    if let Some(candidate) = replace_all_path_segments(&normalized, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR) {
+    if let Some(candidate) = replace_all_path_segments(&normalized, separator, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR) {
         if Path::new(&candidate).exists() || !Path::new(&normalized).exists() {
             return candidate;
         }
@@ -1029,6 +1031,28 @@ pub async fn get_file_md5(path: String) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(windows)]
+    #[test]
+    fn file_commands_read_and_copy_windows_extended_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let source = root.join("QMaiWrite CE");
+        let target = root.join("Skill 导出");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "随包 Skill").unwrap();
+
+        let skill_file = source.join("SKILL.md").to_string_lossy().replace('\\', "/");
+        assert!(skill_file.starts_with("//?/"));
+        assert!(do_file_exists(&skill_file).unwrap());
+        assert_eq!(do_read_file(&skill_file).unwrap(), "随包 Skill");
+
+        let target_path = target.to_string_lossy().replace('\\', "/");
+        do_copy_directory(&source.to_string_lossy(), &target_path).unwrap();
+        assert_eq!(fs::read_to_string(target.join("SKILL.md")).unwrap(), "随包 Skill");
+        assert_eq!(resolve_project_storage_path("//server/share/SKILL.md"), r"\\server\share\SKILL.md");
+        assert_eq!(resolve_project_storage_path("//?/UNC/server/share/SKILL.md"), r"\\?\UNC\server\share\SKILL.md");
+    }
 
     #[test]
     fn resource_and_executable_directories_keep_the_first_application_path() {

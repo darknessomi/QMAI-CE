@@ -46,6 +46,15 @@ describe("joinPath", () => {
 
   it("preserves a leading slash", () => {
     expect(joinPath("/abs", "path")).toBe("/abs/path")
+    expect(joinPath("/", "path")).toBe("/path")
+  })
+
+  it.each([
+    [String.raw`\\?\C:\QMaiWrite CE\_up_\skills\qmai-mcp`, "//?/C:/QMaiWrite CE/_up_/skills/qmai-mcp"],
+    [String.raw`\\?\UNC\server\share\skills`, "//?/UNC/server/share/skills"],
+    [String.raw`\\server\share\skills`, "//server/share/skills"],
+  ])("preserves the Windows path prefix in %s", (directory, expected) => {
+    expect(joinPath(directory, "SKILL.md")).toBe(`${expected}/SKILL.md`)
   })
 
   it("joins a single segment", () => {
