@@ -472,7 +472,7 @@ export function MaintenanceSection() {
     setScanStage("loading")
     setScanLogs([])
     appendScanLog(
-      jevConfig ? `SAG2 决策模型：${jevConfig.model}` : detectModelId.trim()
+      jevConfig ? `使用决策模型（${jevConfig.model}）复核候选` : detectModelId.trim()
         ? `检测模型 id：${detectModelId.trim()}`
         : "未选择检测模型 id，使用默认模型",
     )
@@ -738,7 +738,7 @@ export function MaintenanceSection() {
         <p className="text-xs leading-relaxed text-muted-foreground">
           {t("settings.sections.maintenance.dedup.description", {
             defaultValue:
-              "分批复核名称不同、可能属于同一人物或概念的条目。配置 JEV 后，SAG 检索相关条目并根据双方原文复核身份。每组由你确认后才进入合并队列。",
+              "分批复核名称不同、可能属于同一人物或概念的条目。配置决策模型后，SAG 检索相关条目并根据双方原文复核身份。每组由你确认后才进入合并队列。",
           })}
         </p>
 
@@ -795,7 +795,7 @@ export function MaintenanceSection() {
                 disabled={scanning || !!jevConfig}
               />
               <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
-                {jevConfig ? `当前使用 SAG2 决策模型 ${jevConfig.model} 复核候选。` : t("settings.sections.maintenance.dedup.detectModelHint", {
+                {jevConfig ? `当前使用决策模型（${jevConfig.model}）复核候选。` : t("settings.sections.maintenance.dedup.detectModelHint", {
                   defaultValue: "扫描分组用。实体多时上下文更大，建议用更强、上下文更长的模型。",
                 })}
               </p>

@@ -1,3 +1,4 @@
+import { HELP_LINKS } from "@/config/help-links"
 import type { GuideChapter, GuideDefinition, GuideStep } from "./guide-types"
 
 /**
@@ -27,7 +28,7 @@ const modelsChapter: GuideChapter = {
 const extrasChapter: GuideChapter = {
   id: "extras",
   title: "其他模型与默认模型",
-  summary: "配置 SAG2 检索，选择各项写作任务的默认模型。",
+  summary: "配置决策模型（SAG2）与各任务默认模型。",
 }
 
 const createChapter: GuideChapter = {
@@ -90,8 +91,8 @@ export const GUIDE_STEPS: GuideStep[] = [
     chapter: "models",
     title: "先配模型，再谈写作",
     body: [
-      "设置左侧选**模型设置**，右侧可配置默认模型、大语言模型和 SAG2 决策模型。",
-      "先点**大语言模型** —— 负责写正文、出大纲、改稿子的都是这一类模型。",
+      "左侧选**模型设置**，右侧分默认模型、大语言模型和**决策模型**。",
+      "先点**大语言模型**，它负责写正文、出大纲和改稿。",
     ],
     anchor: "settings.model-tab.llm",
     prepare: { settingsCategory: "model" },
@@ -240,10 +241,14 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: "extras-jev",
     chapter: "extras",
-    title: "SAG2 如何查找原文",
+    title: "决策模型有什么用",
     body: [
-      "写作、搜索和问答可以让 JEV 判断哪些原文有用，并沿文中出现的线索继续查找。页面查重也会用它核对候选页面。",
-      "索引在本地建立。配置远程 JEV 后，检索会向该服务发送问题以及需要判断的原文段落。",
+      "配置并保存**决策模型**后，才会启用 **SAG2 原文检索**。它主要帮写作做三件事：",
+    ],
+    bullets: [
+      { title: "跨章找原文", text: "顺着人物旧称和事件线索跨章检索，把原句与出处带进续写或问答。" },
+      { title: "省额度与查重", text: "快速识别续写、改稿、审稿等意图，并在查重时核对人物别名。" },
+      { title: "判断联网核实", text: "书内缺少背景资料时判断是否需要补搜（需开启**写作联网搜索**）。" },
     ],
     anchor: "settings.model-tab.jev",
     prepare: { settingsCategory: "model", modelTab: "jev" },
@@ -254,10 +259,14 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     id: "extras-jev-config",
     chapter: "extras",
-    title: "配置 SAG2 决策模型",
+    title: "配置决策模型",
     body: [
-      "在这个页签填写服务地址和模型 ID；服务需要鉴权时再填访问密钥。先点“测试连接”，成功后点“保存配置”。",
-      "全部留空并保存即可使用基础检索。写作模型仍在大语言模型页签配置。",
+      "填写兼容 JEV 的**服务地址**、**模型 ID**（按需填密钥），点**测试连接**后**保存配置**即生效。",
+    ],
+    bullets: [
+      { title: "推荐方案", text: `免部署选 [TypeSafe Jev](${HELP_LINKS.typeSafeJev})，本地运行选 [OpenJev](${HELP_LINKS.openJev})。` },
+      { title: "数据说明", text: "索引建在本地；使用远程服务时，仅发送判断所需的请求与相关原文片段。" },
+      { title: "可先跳过", text: "不配置也能正常写作，默认使用**基础检索**和大语言模型。" },
     ],
     anchor: "settings.model-tab.jev",
     prepare: { settingsCategory: "model", modelTab: "jev" },
@@ -287,7 +296,7 @@ export const GUIDE_STEPS: GuideStep[] = [
     bullets: [
       { title: "大语言模型 · 正文与大纲", text: "生成大纲、写章节正文、去 AI 味、改稿、审查。最吃能力，也最吃额度。" },
       { title: "大语言模型 · 记忆提取", text: "每章写完把人物状态、伏笔、设定变更抽成条目。调用频繁、单次短，适合便宜模型。" },
-      { title: "SAG2 决策模型 · 原文检索", text: "判断原文证据，沿相关线索查找更多段落。" },
+      { title: "决策模型", text: "启用 SAG2 原文检索，并辅助意图识别、查重与补搜判断。" },
       { title: "默认模型", text: "审稿、提取和去 AI 味可以共用默认模型，也可以各自指定。" },
     ],
     placement: "center",

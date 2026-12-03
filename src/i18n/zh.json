@@ -416,7 +416,7 @@
     "changeHint": "改动会在保存后应用。",
     "language": "语言",
     "languageHint": "界面语言（Wiki 内容语言以原始资料为准）",
-    "modelSettingsDescription": "配置写作模型和检索使用的 SAG2 决策模型。",
+    "modelSettingsDescription": "大语言模型负责写正文。要用 SAG2 跨章找回原句和出处，必须先在「决策模型」中填写并保存配置。",
     "modelTutorialLink": "模型设置教程",
     "modelTutorialLinkHint": "模型设置教程：怎么填写接口地址、密钥和判断模型",
     "categories": {
@@ -804,7 +804,7 @@
         },
         "dedup": {
           "title": "检测重复实体 / 概念",
-          "description": "按名称和别名分批检测实体或概念。配置 JEV 后，SAG 检索相关条目并根据双方原文复核身份。每组由你确认后才进入合并队列。",
+          "description": "按名称和别名分批检测实体或概念。配置决策模型后，SAG 检索相关条目并根据双方原文复核身份。每组由你确认后才进入合并队列。",
           "scanButton": "开始扫描重复项",
           "scanning": "扫描中...",
           "modelLabel": "检测模型",

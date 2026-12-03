@@ -10,6 +10,7 @@ import type { FileNode } from "@/types/wiki"
 import type { SagHit } from "@/lib/sag-search"
 import { ContextHubController } from "@/lib/context-hub/context-hub"
 import * as contextEngine from "@/lib/novel/context-engine"
+import { classifyTaskIntent } from "@/lib/novel/task-intent-classifier"
 import { AgentRunner } from "@/lib/agent/runner"
 import * as postWriteCheck from "@/lib/agent/plugins/post-write-check-ai"
 import { useChatStore } from "@/stores/chat-store"
@@ -59,17 +60,25 @@ it.each([true, false])("从实际聊天面板发起%s模式请求，主模型收
       ? [{ path: hitPath, name: hitPath.split("/").at(-1)!, is_dir: false, size: 50, mtimeMs: 1 }] : []
   })
   vi.mocked(invoke).mockReset().mockImplementation(async (cmd, raw) => {
+    if (cmd === "jev_judge_writing") {
+      return (raw as { predicates: string[] }).predicates.map(question => question.includes("「续写章节」") ? 0.97 : 0.02)
+    }
     if (cmd === "sag_scope_fingerprint") return { fingerprint: "scope", pages: {}, chapters: [{ path: hitPath, chapterNumber: 1 }] }
     if (cmd !== "sag_search") return null
     expect(raw).toMatchObject({ beforeChapter: novel ? 5 : undefined, files: [hitPath] })
     return [{ path: hitPath, title: "码头", content: evidence, startLine: 7, endLine: 8, score: 1 }]
   })
   const hub = vi.spyOn(ContextHubController.prototype, "prepare")
+  if (novel) {
+    const classifier = await vi.importActual<typeof import("@/lib/novel/task-intent-classifier")>("@/lib/novel/task-intent-classifier")
+    vi.mocked(classifyTaskIntent).mockImplementationOnce(classifier.classifyTaskIntent)
+  }
   const model = vi.spyOn(AgentRunner.prototype, "run").mockResolvedValue({ finalText: "已完成", toolCalls: [], roundsUsed: 1 })
   const view = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "fast" })
   try {
     await sendFromPanel(view.container, novel ? "续写第 5 章，交代渡船停靠哪里" : "渡船停靠哪里？")
     await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "jev_judge_writing")).toHaveLength(novel ? 1 : 0)
     if (novel) expect(await hub.mock.results[0]?.value).not.toBeNull()
     const messages = JSON.stringify(model.mock.calls[0]![2])
     expect(messages).toContain(relative)

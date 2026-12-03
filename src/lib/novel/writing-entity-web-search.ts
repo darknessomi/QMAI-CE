@@ -3,13 +3,16 @@ import type { ChatMessage, RequestOverrides, StreamCallbacks } from "@/lib/llm-c
 import { providerRequiresApiKey, resolveSearchConfig, webSearch, webSearchDetailed, type WebSearchOutcome, type WebSearchResult } from "@/lib/web-search"
 import { formatGeminiContextBlock } from "@/lib/search-display"
 import { rethrowIfUserAbort, throwIfAborted } from "@/lib/user-abort"
+import type { JevConfig } from "@/lib/jev-config"
 import { listLocalEntityNames } from "./local-entity-names"
 import { readPreviousChapterBodies } from "./previous-chapters-analysis"
 import type { ContextPack } from "./context-engine"
+import { getWritingDecisionConfig, scoreWritingPredicates } from "./writing-decisions"
 
 export const WRITING_ENTITY_SEARCH_HEADING = "外部检索（仅补本地缺失实体）"
 const MIN_NAME_LENGTH = 2
 const MAX_EXTRACTED_ENTITIES = 20
+const MIN_WEB_SEARCH_SCORE = 0.8
 /** 每章最多联网补搜的实体数（中间档默认）。 */
 export const MAX_SEARCH_QUERIES = 5
 const RESULTS_PER_QUERY = 5
@@ -172,9 +175,7 @@ export function selectUnresolvedEntities(
 }
 
 export function parseExtractedEntityNames(text: string): string[] {
-  const parsed = parseJsonPayload(text)
-  const names = collectNameStrings(parsed)
-  return uniqueNames(names).slice(0, MAX_EXTRACTED_ENTITIES)
+  return parseExtractedEntities(text).map(entity => entity.name)
 }
 
 export interface WritingEntitySearchQuery {
@@ -558,21 +559,26 @@ export async function collectWritingEntityWebSearch(
 
     const knowledgeCorpus = buildKnowledgeWritingCorpus(input.contextPack)
 
-    const extracted = await extractEntityNames(input)
-    const unresolved = selectUnresolvedEntities(extracted, knowledgeCorpus, entityNames)
+    const jev = getWritingDecisionConfig()
+    const source = buildWritingEntityExtractionSource(input)
+    const extracted = await extractEntities(input, source, Boolean(jev))
+    throwIfAborted(input.signal)
+    const names = extracted.map(entity => entity.name)
+    const unresolved = selectUnresolvedEntities(names, knowledgeCorpus, entityNames)
     if (unresolved.length === 0) {
       notes.push(
         extracted.length === 0
           ? "未从任务与章纲中抽出候选实体，跳过联网补搜"
-          : `候选实体已有设定/实体表资料，跳过联网补搜：${extracted.join("、")}`,
+          : `候选实体已有设定/实体表资料，跳过联网补搜：${names.join("、")}`,
       )
       return { markdown: "", searchedNames: [], notes, items: [], skipped: true }
     }
 
     // 强本地已滤掉。其余候选全部交给模型，不用名称正则预判必搜或跳过。
-    let llmQueries: WritingEntitySearchQuery[] = []
+    let approvedQueries: WritingEntitySearchQuery[]
     try {
-      llmQueries = await judgeNeedExternal(input, unresolved)
+      const candidates = extracted.filter(entity => unresolved.includes(entity.name))
+      approvedQueries = await judgeNeedExternal(input, candidates, source, jev)
     } catch (error) {
       rethrowIfUserAbort(error, input.signal)
       // 判定调用失败时没有已批准名单。不搜，且不标 skipped：
@@ -585,12 +591,12 @@ export async function collectWritingEntityWebSearch(
 
     // JSON 为空、解析失败，或全部是 invented / unsure / skip_known 时，parse 得到 []。
     // 不另做正则兜底去硬搜。与「模型未批准」同一路径，标 skipped，避免工作流记成检索失败。
-    if (llmQueries.length === 0) {
+    if (approvedQueries.length === 0) {
       notes.push(`模型未批准联网（自造、不确定、已知充分，或判定结果无法解析）：${unresolved.join("、")}`)
       return { markdown: "", searchedNames: [], notes, items: [], skipped: true }
     }
 
-    const queries = llmQueries.slice(0, MAX_SEARCH_QUERIES)
+    const queries = approvedQueries.slice(0, MAX_SEARCH_QUERIES)
 
     input.onSearchStart?.(launchedQueriesFor(queries))
 
@@ -647,9 +653,11 @@ export async function collectWritingEntityWebSearch(
   }
 }
 
-async function extractEntityNames(input: CollectWritingEntityWebSearchInput): Promise<string[]> {
-  const source = buildWritingEntityExtractionSource(input)
-
+async function extractEntities(
+  input: CollectWritingEntityWebSearchInput,
+  source: string,
+  includeEnglishQuery: boolean,
+): Promise<WritingEntitySearchQuery[]> {
   const raw = await completeText(input, [
     {
       role: "system",
@@ -661,19 +669,39 @@ async function extractEntityNames(input: CollectWritingEntityWebSearchInput): Pr
         "从以下文本提取专有名称，最多 20 个。",
         "不要提取章节号、普通动词、纯原创占位词如「主角」。",
         "自造行动、功法、人名仍可抽出，是否联网由下一步判定，不要暗示这些名称都需要核实。",
-        '只输出 JSON：{"entities":["名称"]}',
+        includeEnglishQuery
+          ? '只输出 JSON：{"entities":[{"name":"原文名称","englishQuery":"已知的通用英文名"}]}。仅在英文名明确且有助于检索时填写，省略不确定的译名或拼音。'
+          : '只输出 JSON：{"entities":["名称"]}',
         "",
         source || "（无文本）",
       ].join("\n"),
     },
   ])
-  return parseExtractedEntityNames(raw)
+  return parseExtractedEntities(raw)
 }
 
 async function judgeNeedExternal(
   input: CollectWritingEntityWebSearchInput,
-  unresolved: readonly string[],
+  candidates: WritingEntitySearchQuery[],
+  source: string,
+  jev: JevConfig | null,
 ): Promise<WritingEntitySearchQuery[]> {
+  if (jev) {
+    const namedCandidates = Object.fromEntries(candidates.map((candidate, i) => [`e${i + 1}`, candidate]))
+    const predicates = Object.keys(namedCandidates).flatMap(id => [
+      `候选 ${id} 在原文中可明确识别为现实对象、专业术语或公开作品设定吗？如附英文名，须指向同一对象。书内自造或指代不明时判否。`,
+      `本章对候选 ${id} 的写法是否涉及需要外部核对的具体事实，例如时效、历史细节、型号或易混淆的资料？只提到名字、通识已经足够时判否。`,
+    ])
+    const scores = await scoreWritingPredicates(jev, { source, candidates: namedCandidates }, predicates, input.signal)
+    throwIfAborted(input.signal)
+    if (scores) {
+      return candidates.filter((_, i) =>
+        scores[2 * i] >= MIN_WEB_SEARCH_SCORE && scores[2 * i + 1] >= MIN_WEB_SEARCH_SCORE,
+      )
+    }
+  }
+
+  const unresolved = candidates.map(entity => entity.name)
   const raw = await completeText(input, [
     {
       role: "system",
@@ -755,29 +783,19 @@ function parseJsonPayload(text: string): unknown | null {
   return null
 }
 
-function collectNameStrings(parsed: unknown): string[] {
-  if (!parsed) return []
-  if (Array.isArray(parsed)) {
-    return parsed.flatMap((item) => {
-      if (typeof item === "string") return [item]
-      if (item && typeof item === "object" && "name" in item) {
-        return [String((item as { name?: unknown }).name ?? "")]
-      }
-      return []
-    })
-  }
-  if (typeof parsed !== "object") return []
+function parseExtractedEntities(text: string): WritingEntitySearchQuery[] {
+  const parsed = parseJsonPayload(text)
+  if (!parsed || typeof parsed !== "object") return []
   const record = parsed as Record<string, unknown>
-  const list = record.entities ?? record.names ?? record.needExternal
-  return collectNameStrings(Array.isArray(list) ? list : [])
-}
-
-function uniqueNames(names: readonly string[]): string[] {
-  const output: string[] = []
-  for (const raw of names) {
-    const name = raw.trim()
-    if (name.length < MIN_NAME_LENGTH || output.includes(name)) continue
-    output.push(name)
+  const list = Array.isArray(parsed) ? parsed : record.entities ?? record.names ?? record.needExternal
+  if (!Array.isArray(list)) return []
+  const output: WritingEntitySearchQuery[] = []
+  for (const item of list) {
+    const name = typeof item === "string" ? item.trim() : String(item?.name ?? "").trim()
+    if (name.length < MIN_NAME_LENGTH || output.some(entity => entity.name === name)) continue
+    const englishQuery = item && typeof item === "object" ? readEnglishQuery(item, name) : undefined
+    output.push(englishQuery && looksLikeEnglishSearchQuery(englishQuery, name) ? { name, englishQuery } : { name })
+    if (output.length >= MAX_EXTRACTED_ENTITIES) break
   }
   return output
 }

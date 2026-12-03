@@ -5,6 +5,7 @@ import { AgentRunner } from "@/lib/agent/runner"
 import { streamChat } from "@/lib/llm-client"
 import { buildContextPack, contextPackToPrompt } from "@/lib/novel/context-engine"
 import { readPreviousChapterBodies } from "@/lib/novel/previous-chapters-analysis"
+import { classifyTaskIntent } from "@/lib/novel/task-intent-classifier"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
 import { createTempProject, realFs, writeFileRaw } from "@/test-helpers/fs-temp"
 import { runWritingConversation } from "./writing-conversation"
@@ -40,6 +41,9 @@ beforeEach(async () => {
   chapter = book.path + "/wiki/chapters/第1章.md"
   await writeFileRaw(chapter, sourceText(quote))
   vi.mocked(invoke).mockReset().mockImplementation(async (name, raw) => {
+    if (name === "jev_judge_writing") {
+      return (raw as { predicates: string[] }).predicates.map(question => question.includes("「续写章节」") ? 0.97 : 0.02)
+    }
     const args = raw as { files: string[]; scopeFingerprint?: string; beforeChapter: number }
     if (name !== "sag_search" && name !== "sag_scope_fingerprint") return null
     expect(args.beforeChapter).toBe(5)
@@ -86,9 +90,13 @@ async function writeViaMcp() {
 describe("MCP 写作实际组包与模型输入", () => {
   it("无工具模型直接收到带路径、行号的前章引用", async () => {
     setupModel(false)
+    const classifier = await vi.importActual<typeof import("@/lib/novel/task-intent-classifier")>("@/lib/novel/task-intent-classifier")
+    vi.mocked(classifyTaskIntent).mockImplementationOnce(classifier.classifyTaskIntent)
     const run = vi.spyOn(AgentRunner.prototype, "run").mockResolvedValue({ finalText: "已写完", toolCalls: [], roundsUsed: 1 })
     await writeViaMcp()
     expect(run).toHaveBeenCalledOnce()
+    expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "jev_judge_writing")).toHaveLength(1)
+    expect(vi.mocked(streamChat)).not.toHaveBeenCalled()
     const [config, registry, messages] = run.mock.calls[0]!
     expect(registry.list()).toHaveLength(0)
     expect(config.requiredToolsOnce).toBeUndefined()

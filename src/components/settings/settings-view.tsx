@@ -95,7 +95,7 @@ const CATEGORIES_WITH_SAVE_FOOTER: CategoryId[] = [
 const UI_TEST_MODEL_TABS: Array<{ id: ModelSettingsTabId; label: string }> = [
   { id: "default", label: "默认模型" },
   { id: "llm", label: "大语言模型" },
-  { id: "jev", label: "SAG2 决策模型" },
+  { id: "jev", label: "决策模型" },
 ]
 
 /** 测试版子页按需挂载并保留草稿；业务调用仍复用原配置接口。 */

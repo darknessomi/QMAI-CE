@@ -2,6 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { HELP_LINKS } from "@/config/help-links"
 import { GuideOverlay } from "./guide-overlay"
 import { GUIDE_STEPS } from "@/lib/guide/guide-steps"
 import { useGuideStore, GUIDE_STORAGE_KEY } from "@/lib/guide/guide-store"
@@ -61,6 +62,24 @@ describe("新手引导覆盖层", () => {
     expect(card).not.toBeNull()
     expect(card!.textContent).toContain(GUIDE_STEPS[0].title)
     expect(card!.textContent).toContain(`1 / ${GUIDE_STEPS.length}`)
+  })
+
+  it("从决策模型引导打开商业与开源文档后可以继续当前步骤", () => {
+    const index = GUIDE_STEPS.findIndex(step => step.id === "extras-jev-config")
+    setStep(index)
+    mount()
+    const open = vi.spyOn(window, "open").mockReturnValue(null)
+    try {
+      const links = [...document.querySelectorAll<HTMLAnchorElement>(".guide-card a")]
+      expect(links.map(link => link.href)).toEqual([HELP_LINKS.typeSafeJev, HELP_LINKS.openJev])
+      for (const link of links) {
+        act(() => link.click())
+        expect(open).toHaveBeenLastCalledWith(link.href, "_blank", "noopener,noreferrer")
+      }
+      expect(useGuideStore.getState().stepIndex).toBe(index)
+    } finally {
+      open.mockRestore()
+    }
   })
 
   it("不用点靶点的步骤，点「下一步」会推进", () => {

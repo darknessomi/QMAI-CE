@@ -30,7 +30,7 @@ export function ModelSettingsSection({ draft, setDraft }: Props) {
   const TABS: Array<{ id: ModelTabId; label: string }> = [
     { id: "default", label: t("settings.categories.defaultModel", { defaultValue: "默认模型" }) },
     { id: "llm", label: t("settings.categories.llm", { defaultValue: "大语言模型" }) },
-    { id: "jev", label: "SAG2 决策模型" },
+    { id: "jev", label: "决策模型" },
   ]
 
   const requestedTab = useWikiStore((s) => s.activeModelSettingsTab)
@@ -51,7 +51,7 @@ export function ModelSettingsSection({ draft, setDraft }: Props) {
           {t("settings.categories.model", { defaultValue: "模型设置" })}
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          配置写作模型和检索使用的 SAG2 决策模型。
+          {t("settings.modelSettingsDescription")}
         </p>
       </div>
 

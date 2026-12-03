@@ -27,7 +27,7 @@ export interface WritingSessionContext extends ResolvedWritingParameters {
   projectPath: string
   conversationId: string
   message: string
-  history: Array<{ role: string; content: string }>
+  history: Array<Pick<DisplayMessage, "role" | "content" | "chapterDiscussProtocol">>
   signal?: AbortSignal
   onActivityEvent?: (event: AgentActivityEvent) => void
   onToolEvent?: (event: AgentToolEvent) => void
@@ -94,7 +94,9 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
   const taskRoute = await routeTask(ctx.message, {
     llmConfig: ctx.agentLlm,
     signal: ctx.signal,
+    history: ctx.history,
   })
+  if (ctx.signal?.aborted) throw new Error("操作已取消")
   const agentConfig = buildAgentConfig(ctx.agentLlm.model, "你是青幕写作的写作对话助手。", registry, {
     wikiPath: `${normalizePath(projectPath)}/wiki`,
     projectPath: normalizePath(projectPath),
@@ -277,7 +279,9 @@ export async function runWritingConversation(input: {
     const target = conversation
     const history = loaded.messages
       .filter((item) => item.conversationId === conversation.id && !item.discarded)
-      .map((item) => ({ role: item.role, content: item.content }))
+      .map(({ role, content, chapterDiscussProtocol }) => ({
+        role, content, ...(chapterDiscussProtocol ? { chapterDiscussProtocol } : {}),
+      }))
     const progress = await (deps.progressStore ?? writingProgressStore).start({ projectPath, conversationId: target.id, runId: createId() })
     const runId = progress.snapshot().runId
     if (useLive && !deps.readLive && normalizePath(useWikiStore.getState().project?.path ?? "") === projectPath) {

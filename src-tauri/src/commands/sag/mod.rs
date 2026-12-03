@@ -181,6 +181,21 @@ pub async fn sag_test_jev(config: Config) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn jev_judge_writing(
+    config: Config,
+    state: String,
+    predicates: Vec<String>,
+    request_id: String,
+) -> Result<Vec<f64>, String> {
+    let (_request, cancel) = Request::start(request_id).map_err(|e| e.to_string())?;
+    let judge = jev::Judge::new(config).map_err(|e| e.to_string())?;
+    judge
+        .writing(&state, &predicates, &cancel)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn sag_judge_pair(
     project_path: String,
     sources: [SourceVersion; 2],

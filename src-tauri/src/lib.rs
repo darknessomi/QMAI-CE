@@ -227,6 +227,7 @@ pub fn run() {
             commands::sag::sag_scope_fingerprint,
             commands::sag::sag_test_jev,
             commands::sag::sag_judge_pair,
+            commands::sag::jev_judge_writing,
             commands::reader_window::open_reader_window,
             commands::reader_window::reader_window_log,
             commands::reader_window::reader_window_ready,

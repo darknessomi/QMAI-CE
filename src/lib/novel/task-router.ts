@@ -7,6 +7,7 @@
 
 import {
   classifyTaskIntent,
+  type ClassifyTaskIntentInput,
   type TaskIntentClassification as ModelTaskIntentClassification,
 } from "./task-intent-classifier"
 import type { LlmConfig } from "@/stores/wiki-store"
@@ -85,6 +86,7 @@ export interface RouteTaskOptions {
   classification?: TaskIntentClassification | null
   /** 测试或调用方注入的分类器。提供后不再走默认模型。 */
   classify?: TaskIntentClassifier
+  history?: ClassifyTaskIntentInput["history"]
   llmConfig?: LlmConfig
   signal?: AbortSignal
 }
@@ -146,6 +148,7 @@ async function resolveClassification(
     }
     return acceptClassification(await classifyTaskIntent({
       userInput: trimmed,
+      history: options?.history,
       llmConfig: options?.llmConfig,
       signal: options?.signal,
     }))

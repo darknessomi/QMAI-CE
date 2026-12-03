@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest"
-import type { LlmConfig, SearchApiConfig } from "@/stores/wiki-store"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { invoke } from "@tauri-apps/api/core"
+import { useWikiStore, type LlmConfig, type SearchApiConfig } from "@/stores/wiki-store"
 import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
 import type { ContextPack } from "./context-engine"
 import {
@@ -22,6 +23,10 @@ import {
   writingEntitySearchSourceLabels,
   WRITING_ENTITY_SEARCH_HEADING,
 } from "./writing-entity-web-search"
+
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
+}))
 
 const llmConfig = {
   provider: "custom",
@@ -219,6 +224,75 @@ describe("isWebSearchConfigured", () => {
       searXngCategories: ["general"],
     })).toBe(false)
     expect(isWebSearchConfigured(configuredSearch)).toBe(true)
+  })
+})
+
+describe("写前实体 JEV 判定", () => {
+  const initial = useWikiStore.getState()
+  const native = vi.mocked(invoke)
+  const jev = { endpoint: "https://example.test", model: "judge" }
+  const input = {
+    projectPath: "/project", llmConfig, contextPack: pack, searchApiConfig: configuredSearch,
+    userRequest: "写鲁茨科伊在北京会见白塔代表，核对鲁茨科伊当时的职务。",
+    outline: "白塔是书内组织，北京只是会面地点。",
+    listEntityNames: async () => ["黄蓉"],
+  }
+  beforeEach(() => {
+    native.mockReset().mockResolvedValue(null)
+    useWikiStore.setState({ jevConfig: jev, jevConfigLoadError: null })
+  })
+  afterEach(() => {
+    useWikiStore.setState({ jevConfig: initial.jevConfig, jevConfigLoadError: initial.jevConfigLoadError })
+  })
+
+  it("先排除本地已有资料，结合原句批量判断，只有两项通过才发起中英文搜索", async () => {
+    const stream = streamChatReturning([JSON.stringify({ entities: [
+      "黄蓉", { name: "鲁茨科伊", englishQuery: "Alexander Rutskoy" }, "北京", "白塔",
+    ] })])
+    native.mockResolvedValueOnce([0.98, 0.94, 0.99, 0.1, 0.48, 0.95])
+    const search = vi.fn(async () => [])
+    const result = await collectWritingEntityWebSearch({ ...input, streamChat: stream, search })
+    expect(native).toHaveBeenCalledOnce()
+    const [command, raw] = native.mock.calls[0]
+    expect(command).toBe("jev_judge_writing")
+    const { state, predicates } = raw as { state: string; predicates: string[] }
+    expect(predicates).toHaveLength(6)
+    expect(JSON.parse(state)).toEqual({
+      source: [input.userRequest, input.outline].join("\n\n"),
+      candidates: { e1: { name: "鲁茨科伊", englishQuery: "Alexander Rutskoy" }, e2: { name: "北京" }, e3: { name: "白塔" } },
+    })
+    expect(stream).toHaveBeenCalledOnce()
+    expect(result.searchedNames).toEqual(["鲁茨科伊", "Alexander Rutskoy"])
+  })
+
+  it.each(["未配置", "调用失败", "无效评分"])("%s 时仍由原 LLM 批准名单和英文词", async condition => {
+    if (condition === "未配置") useWikiStore.setState({ jevConfig: null })
+    if (condition === "调用失败") native.mockRejectedValueOnce(new Error("请求超时"))
+    if (condition === "无效评分") native.mockResolvedValueOnce([0.99, 2, 0.92, 0.99])
+    const stream = streamChatReturning([
+      '{"entities":["鲁茨科伊","白塔"]}',
+      '{"decisions":[{"name":"鲁茨科伊","label":"real","englishQuery":"Alexander Rutskoy"},{"name":"白塔","label":"unsure"}]}',
+    ])
+    const result = await collectWritingEntityWebSearch({ ...input, streamChat: stream, search: vi.fn(async () => []) })
+    expect(native).toHaveBeenCalledTimes(condition === "未配置" ? 0 : 1)
+    expect(stream).toHaveBeenCalledTimes(2)
+    expect(chatMessageText(stream.mock.calls[1][1][1].content)).toContain("label=unsure")
+    expect(result.searchedNames).toEqual(["鲁茨科伊", "Alexander Rutskoy"])
+  })
+
+  it("服务给出有效低分时跳过补搜，取消时停止所有后续调用", async () => {
+    const stream = streamChatReturning(['{"entities":["白塔"]}'])
+    const search = vi.fn()
+    native.mockResolvedValueOnce([0.42, 0.91])
+    const result = await collectWritingEntityWebSearch({ ...input, streamChat: stream, search })
+    expect(result.skipped).toBe(true)
+    expect(stream).toHaveBeenCalledOnce()
+    const controller = new AbortController()
+    native.mockImplementationOnce(async () => { controller.abort(); return [1, 1] })
+    await expect(collectWritingEntityWebSearch({ ...input, streamChat: stream, search, signal: controller.signal }))
+      .rejects.toThrow("已停止生成")
+    expect(stream).toHaveBeenCalledTimes(2)
+    expect(search).not.toHaveBeenCalled()
   })
 })
 

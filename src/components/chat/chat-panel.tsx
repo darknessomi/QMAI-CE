@@ -1710,7 +1710,7 @@ export function ChatPanel() {
       const taskRoute = novelMode
         ? await routeTask(plainText, sendOptions?.chapterDiscussPhase === "generation"
           ? { classification: { intent: "continue_chapter", confidence: 1 }, signal: controller.signal }
-          : { llmConfig: agentConfig.llmConfig, signal: controller.signal })
+          : { llmConfig: agentConfig.llmConfig, signal: controller.signal, history: activeConvMessages })
         : null
 
       if (controller.signal.aborted) {

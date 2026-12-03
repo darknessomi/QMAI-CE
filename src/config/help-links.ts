@@ -8,6 +8,8 @@ const guide = "https://github.com/darknessomi/QMAI-CE"
 export const HELP_LINKS = {
   settings: `${guide}#基本使用流程`,
   review: `${guide}#-审查系统`,
+  typeSafeJev: "https://docs.typesafe.ai/introduction/quickstart",
+  openJev: "https://github.com/razorback16/openjev#run-your-own",
 } as const
 
 export type HelpLinkKey = keyof typeof HELP_LINKS

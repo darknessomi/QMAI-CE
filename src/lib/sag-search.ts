@@ -34,7 +34,7 @@ export async function sagSearchFiles(
 ): Promise<SagHit[]> {
   signal?.throwIfAborted()
   const config = getJevConfig()
-  if (!config) throw new Error("请先配置 Jev 判定模型。")
+  if (!config) throw new Error("使用 SAG2 原文检索前，请先在「设置 → 模型设置 → 决策模型」填写并保存配置。")
   if (!query.trim() || !files.length || topK <= 0) return []
   const requestId = crypto.randomUUID()
   const cancel = () => { void invoke("sag_cancel", { requestId }).catch(() => {}) }

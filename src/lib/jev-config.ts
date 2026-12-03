@@ -18,11 +18,11 @@ export function normalizeJevConfig(config: JevConfig): JevConfig {
   const endpoint = config.endpoint.trim()
   const model = config.model.trim()
   let url: URL
-  try { url = new URL(endpoint) } catch { throw new Error("请输入有效的 JEV 服务地址。") }
+  try { url = new URL(endpoint) } catch { throw new Error("请输入有效的决策模型服务地址。") }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("JEV 服务地址须为 HTTP 或 HTTPS 地址，密钥请填写在专用输入框。")
+    throw new Error("决策模型服务地址须为 HTTP 或 HTTPS 地址，密钥请填写在专用输入框。")
   }
-  if (!model) throw new Error("请填写 JEV 模型 ID。")
+  if (!model) throw new Error("请填写模型 ID。")
   return { endpoint, model, ...(config.apiKey?.trim() ? { apiKey: config.apiKey.trim() } : {}) }
 }
 

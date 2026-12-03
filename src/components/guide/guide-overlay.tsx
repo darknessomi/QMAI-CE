@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Check, MousePointerClick, X } from "lucide-react
 import { useWikiStore } from "@/stores/wiki-store"
 import { GUIDE_STEPS, getGuideChapter } from "@/lib/guide/guide-steps"
 import { useGuideStore } from "@/lib/guide/guide-store"
+import { openExternalUrl } from "@/lib/open-external-url"
 import type { GuideDirective, GuidePlacement, GuideStep } from "@/lib/guide/guide-types"
 import "./guide.css"
 
@@ -42,7 +43,16 @@ function renderRichText(text: string, keyPrefix: string): ReactNode[] {
     const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part)
     if (link) {
       return (
-        <a key={key} href={link[2]} target="_blank" rel="noreferrer noopener">
+        <a
+          key={key}
+          href={link[2]}
+          target="_blank"
+          rel="noreferrer noopener"
+          onClick={(event) => {
+            event.preventDefault()
+            void openExternalUrl(link[2])
+          }}
+        >
           {link[1]}
         </a>
       )
