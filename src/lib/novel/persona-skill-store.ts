@@ -195,6 +195,9 @@ function sanitizeMeta(raw: unknown): PersonaSkillMeta | null {
       : null,
     // 缺省开启：老档案没有这个字段时必须维持「照旧自动更新」。
     autoUpdate: record.autoUpdate !== false,
+    ...(Array.isArray(record.memoryFactChapters)
+      ? { memoryFactChapters: record.memoryFactChapters.filter((n): n is number => Number.isSafeInteger(n) && n > 0) } : {}),
+
   }
 }
 

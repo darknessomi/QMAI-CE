@@ -1,3 +1,5 @@
+import { memoryRelations } from "./chapter-memory-records"
+import { cognitionPolarity } from "./character-cognition"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import { parseForeshadowingChange, matchForeshadowingNames } from "./foreshadowing-normalize"
 import type { CharacterState, CharacterStateStore } from "./character-state"
@@ -97,6 +99,11 @@ function isImportantSubject(subject: string): boolean {
 }
 
 function pickStableSubject(text: string, snapshot: ChapterSnapshot): string | null {
+  if (snapshot.formatVersion === 2) {
+    const people = new Set(snapshot.memories?.filter(m => m.field === "characterStateChanges" && m.text === text && m.quote).map(m => m.subject).filter(Boolean))
+    const subject = people.size === 1 ? [...people][0] : undefined
+    return subject && looksLikeStableNovelEntityLabel("character", subject) ? subject : null
+  }
   const parsed = parseSubjectChange(text)
   if (parsed) {
     return isImportantSubject(parsed.subject) ? parsed.subject : null
@@ -114,6 +121,10 @@ function buildChapterSnapshotsDocument(snapshots: ChapterSnapshot[]): string {
     lines.push("### 角色认知变化", ...(snapshot.knowledgeChanges.length > 0 ? snapshot.knowledgeChanges.map((item) => `- ${item}`) : ["- 无"]), "")
     lines.push("### 伏笔变化", ...(snapshot.foreshadowingChanges.length > 0 ? snapshot.foreshadowingChanges.map((item) => `- ${item}`) : ["- 无"]), "")
     lines.push("### 时间线事件", ...(snapshot.timelineEvents.length > 0 ? snapshot.timelineEvents.map((item) => `- ${item}`) : ["- 无"]), "")
+    const relations = memoryRelations(snapshot.memories ?? [])
+    if (relations.length) {
+      lines.push("### 有据关系", ...relations.map((r) => `- ${r.subject} → ${r.relation} → ${r.target}\n  > ${r.quote.replace(/\s+/gu, " ")}`), "")
+    }
     lines.push("### 结尾钩子", snapshot.endingHook || "无", "")
   }
   return `${lines.join("\n").trimEnd()}\n`
@@ -129,6 +140,17 @@ function buildCharacterCognitionDocument(snapshots: ChapterSnapshot[]): string {
       if (!text) continue
       if (UNCERTAIN_RE.test(text)) {
         candidates.push(`${chapterLabel(snapshot.chapterNumber)}：${text}`)
+        continue
+      }
+      if (snapshot.formatVersion === 2) {
+        const record = snapshot.memories?.find(m => m.field === "knowledgeChanges" && m.text === text && m.quote)
+        if (!record?.subject) { candidates.push(`${chapterLabel(snapshot.chapterNumber)}：${text}`); continue }
+        const entry = state.get(record.subject) ?? { knows: new Map<string, Set<number>>(), unknowns: new Map<string, Set<number>>() }
+        state.set(record.subject, entry)
+        const bucket = cognitionPolarity(text) === "doesNotKnow" ? entry.unknowns : entry.knows
+        const chapters = bucket.get(text) ?? new Set<number>()
+        chapters.add(snapshot.chapterNumber)
+        bucket.set(text, chapters)
         continue
       }
       const unknownMatch = text.match(/^(.+?)不知道(.+)$/u)
@@ -203,12 +225,17 @@ export function buildMemoryProjection(
   const timeline: TimelineEntry[] = []
   const officialSnapshots: ChapterSnapshot[] = []
   const owners = new Map<string, Set<string>>()
+  const evidencedOwners = new Map<string, Set<string>>()
   for (const s of chapters) {
-    for (const [name, aliases] of Object.entries(s.characterAliases ?? {})) {
+    const identities: [string, string[]][] = s.formatVersion === 2
+      ? (s.memories ?? []).flatMap(m => m.subject && m.alias && m.quote ? [[m.subject, [m.alias]] as [string, string[]]] : [])
+      : Object.entries(s.characterAliases ?? {})
+    for (const [name, aliases] of identities) {
       for (const alias of [name, ...aliases]) {
-        const names = owners.get(alias) ?? new Set<string>()
+        const index = s.formatVersion === 2 ? evidencedOwners : owners
+        const names = index.get(alias) ?? new Set<string>()
         names.add(name)
-        owners.set(alias, names)
+        index.set(alias, names)
       }
     }
   }
@@ -221,7 +248,8 @@ export function buildMemoryProjection(
       if (!text) continue
       if (UNCERTAIN_RE.test(text)) { candidates.characters.push(candidate(text)); continue }
       const subject = pickStableSubject(text, s)
-      const names = subject ? owners.get(subject) : undefined
+      const index = s.formatVersion === 2 ? evidencedOwners : owners
+      const names = subject ? index.get(subject) : undefined
       if (!subject || (names && names.size > 1)) { candidates.characters.push(candidate(text)); continue }
       const name = names?.values().next().value ?? subject
       const generated = parseSubjectChange(text)?.detail || text

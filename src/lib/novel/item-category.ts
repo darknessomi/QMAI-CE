@@ -142,6 +142,19 @@ export function collectItemRecords(snapshots: readonly ChapterSnapshot[]): ItemR
   const ordered = [...snapshots].sort((left, right) => left.chapterNumber - right.chapterNumber)
 
   for (const snapshot of ordered) {
+    if (snapshot.formatVersion === 2) {
+      for (const m of snapshot.memories ?? []) {
+        if (!m.subject || !m.quote || !(m.holder || m.ability || m.limitation)) continue
+        const old = records.get(m.subject)
+        records.set(m.subject, {
+          name: m.subject, holder: m.holder || old?.holder || "",
+          previousHolders: m.holder && old?.holder && old.holder !== m.holder ? old.holder : old?.previousHolders || "",
+          abilities: m.ability || old?.abilities || "", limitations: m.limitation || old?.limitations || "",
+          origin: `第${snapshot.chapterNumber}章「${m.quote}」`, lastChapterNumber: snapshot.chapterNumber,
+        })
+      }
+      continue
+    }
     // itemDetails 的键也算出现：有的提取只填了详情没列进 items。
     // 用 text() 而不是 .trim()：磁盘上可能存在任何历史形状的畸形元素，
     // 直接 .trim() 会在这里抛 TypeError，让整次上下文装配失败。
@@ -181,10 +194,8 @@ export interface SelectBriefingItemsOptions {
 
 function holderIsPresent(holder: string, characterNames: readonly string[]): boolean {
   if (!holder) return false
-  return characterNames.some((name) => {
-    if (!name) return false
-    return holder.includes(name) || name.includes(holder)
-  })
+  const names = holder.split(/[、，,／/（）()]/u).map(part => part.trim()).filter(Boolean)
+  return characterNames.some(name => names.includes(name))
 }
 
 /**

@@ -193,7 +193,7 @@ function resolveProjectDefaultLlmModel(): string {
  * 解析后台任务的默认模型。
  * 优先级：defaultLlmModel > aiChatModel
  * 不回退到 baseConfig（llmConfig），避免静默使用已禁用的 CLI provider。
- * 用于导入队列、书籍分析、去重等通用后台任务；不含小说章节/大纲摄取（见 resolveNovelModel）。
+ * 用于书籍分析、记忆清理等后台任务。章节和大纲记忆提取使用 resolveNovelModel。
  */
 export function resolveDefaultModel(baseConfig: LlmConfig): LlmConfig {
   const { providerConfigs, aiChatModel } = useWikiStore.getState()

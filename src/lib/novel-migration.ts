@@ -72,12 +72,8 @@ async function flushBeforeMigration() {
   await flushMigrationReaders()
   preserveCurrentEditor = false
   if (project) {
-    const [ingest, dedup, cleanup, watcher, scheduled] = await Promise.all([
-      import("./ingest-queue"), import("./dedup-queue"), import("./foreshadowing-cleanup-queue"),
-      import("./project-file-sync"), import("./scheduled-import"),
-    ])
-    scheduled.stopScheduledImport()
-    await Promise.all([ingest.pauseQueue(), dedup.pauseQueue(), cleanup.pauseForeshadowingCleanupQueue(), watcher.stopProjectFileSync()])
+    const { pauseForeshadowingCleanupQueue } = await import("./foreshadowing-cleanup-queue")
+    await pauseForeshadowingCleanupQueue()
   }
 }
 

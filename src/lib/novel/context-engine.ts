@@ -159,14 +159,13 @@ export async function buildContextPack(
   const semantic = Boolean(jev.config || jev.error)
   const isSearchSource = (source: { name: string }) => source.name === "searchResults" || source.name === "graphSearchResults"
   const wantsSearch = sources.some(isSearchSource)
-  const wantsPages = wantsSearch || sources.some(({ name }) => ["relatedSettings", "canonRules", "writingStyle"].includes(name))
   const registry = new DataSourceRegistry({ loadAdapter: options?.loadAdapter })
   registry.registerAll(semantic ? sources.filter(source => !isSearchSource(source)) : sources)
   const beforeChapter = context.chapterNumber ?? Number.MAX_SAFE_INTEGER
   let scope: Awaited<ReturnType<typeof prepareSagChapterScope>> | undefined
   let failure = jev.error
   try {
-    scope = await prepareSagChapterScope(pp, beforeChapter, options?.signal, wantsPages)
+    scope = await prepareSagChapterScope(pp, beforeChapter, options?.signal)
   } catch (error) {
     options?.signal?.throwIfAborted()
     failure ??= error instanceof Error ? error.message : String(error)
@@ -186,7 +185,7 @@ export async function buildContextPack(
     if (failure || !scope) throw new Error(failure || "未能校验可读取章节")
     const outline = chapterOutline.slice(0, 950)
     const goal = pack.chapterGoal.slice(0, 350)
-    scopeKey = JSON.stringify([pp, beforeChapter, scope.fingerprint, outline, goal, context.config.searchTopK, jev.config?.endpoint, jev.config?.model])
+    scopeKey = JSON.stringify(["chapter-prose-v1", pp, beforeChapter, scope.fingerprint, outline, goal, context.config.searchTopK, jev.config?.endpoint, jev.config?.model])
     if (options?.evidence?.scopeKey === scopeKey && !options.evidence.warning) {
       evidence = options.evidence
     } else {
@@ -744,6 +743,8 @@ export async function searchRelevantContentUnified(
     }).catch(() => []),
     searchWiki(pp, task, {
       localOnly: true,
+      skipEntityDirectories: true,
+      acceptPath: isAuthoritativeGenerationPath,
       acceptFile: (path, content) => eligibleLocalSource(path, content, chapterNumber, chapterScope),
       topK: Math.max(limit, 4),
     }).catch(() => []),
@@ -805,7 +806,7 @@ export async function searchGraphRelevantContent(
   const topK = Math.max(1, Math.floor(limit) || 10)
   try {
     const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
-    const graph = await buildRetrievalGraph(pp)
+    const graph = await buildRetrievalGraph(pp, 0, true)
     if (graph.nodes.size === 0) return ""
 
     const tokens = tokenizeQuery(task)
@@ -849,7 +850,7 @@ export async function searchGraphRelevantContent(
             if ((chapterNumber || chapterScope) && !await eligibleLocalSource(node.path, content, chapterNumber, chapterScope)) continue
             scoredNodes.push({
               title: node.title,
-              snippet: content.slice(0, 300).replace(/\n/g, " "),
+              snippet: node.evidence ?? content.slice(0, 300).replace(/\n/g, " "),
               relevance: Math.round(relevance * 100) / 100,
             })
           } catch {}

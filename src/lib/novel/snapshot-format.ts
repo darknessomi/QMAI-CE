@@ -1,3 +1,4 @@
+import { readChapterMemories, type ChapterMemoryField, type ChapterMemory } from "./chapter-memory-records"
 import type { ChapterSnapshot, CharacterDetail, LocationDetail, OrganizationDetail, ItemDetail, EventDetail, ValidationWarning } from "./chapter-ingest"
 import { parseChapterNumber } from "./chapter-meta"
 import { normalizeItemCategoryRecord } from "./item-category"
@@ -44,7 +45,7 @@ function normalizeValidationWarnings(value: unknown): ValidationWarning[] | unde
     const rawType = (item as { type?: unknown }).type
     const message = normalizeSnapshotText((item as { message?: unknown }).message).trim()
     if (!message) return []
-    if (rawType === "entity_new" || rawType === "canon_conflict") {
+    if (rawType === "entity_new" || rawType === "canon_conflict" || rawType === "unverified_quote") {
       return [{ type: rawType as ValidationWarning["type"], message }]
     }
     return []
@@ -68,28 +69,39 @@ export function normalizeChapterSnapshot(
   const normalizedChapterId = normalizeSnapshotText(raw.chapterId).trim()
   const chapterId = normalizedChapterId || fallback.chapterId || `chapter-${chapterNumber}`
 
+  if (raw.formatVersion !== undefined && raw.formatVersion !== 1 && raw.formatVersion !== 2) return null
+  let memories: ChapterMemory[] | undefined
+  if (raw.formatVersion === 2) {
+    try { memories = readChapterMemories(raw.memories) }
+    catch { return null }
+  }
+  function list(field: ChapterMemoryField) {
+    if (!memories) return normalizeSnapshotList(raw[field])
+    return [...new Set(memories.filter((memory) => memory.field === field).map((memory) => memory.text))]
+  }
   return {
+    ...(memories ? { formatVersion: 2 as const, memories } : {}),
     chapterId,
     chapterNumber,
     sourceHash: normalizeSnapshotText(raw.sourceHash) || undefined,
     chapterTitle: normalizeSnapshotText(raw.chapterTitle) || undefined,
     summary: normalizeSnapshotText(raw.summary),
-    characters: normalizeSnapshotList(raw.characters),
-    characterAliases: normalizeSnapshotAliasRecord(raw.characterAliases),
-    locations: normalizeSnapshotList(raw.locations),
-    organizations: normalizeSnapshotList(raw.organizations),
-    items: normalizeSnapshotList(raw.items),
-    events: normalizeSnapshotList(raw.events),
-    characterStateChanges: normalizeSnapshotList(raw.characterStateChanges),
-    relationshipChanges: normalizeSnapshotList(raw.relationshipChanges),
-    knowledgeChanges: normalizeSnapshotList(raw.knowledgeChanges),
-    foreshadowingChanges: normalizeSnapshotList(raw.foreshadowingChanges),
-    newCanonFacts: normalizeSnapshotList(raw.newCanonFacts),
-    timelineEvents: normalizeSnapshotList(raw.timelineEvents),
-    conflicts: normalizeSnapshotList(raw.conflicts),
+    characters: memories ? [] : normalizeSnapshotList(raw.characters),
+    characterAliases: memories ? undefined : normalizeSnapshotAliasRecord(raw.characterAliases),
+    locations: memories ? [] : normalizeSnapshotList(raw.locations),
+    organizations: memories ? [] : normalizeSnapshotList(raw.organizations),
+    items: memories ? [] : normalizeSnapshotList(raw.items),
+    events: list("events"),
+    characterStateChanges: list("characterStateChanges"),
+    relationshipChanges: list("relationshipChanges"),
+    knowledgeChanges: list("knowledgeChanges"),
+    foreshadowingChanges: list("foreshadowingChanges"),
+    newCanonFacts: list("newCanonFacts"),
+    timelineEvents: list("timelineEvents"),
+    conflicts: list("conflicts"),
     endingHook: normalizeSnapshotText(raw.endingHook),
-    graphNodes: normalizeSnapshotList(raw.graphNodes),
-    graphEdges: normalizeSnapshotList(raw.graphEdges),
+    graphNodes: memories ? [] : normalizeSnapshotList(raw.graphNodes),
+    graphEdges: memories ? [] : normalizeSnapshotList(raw.graphEdges),
     sourceType: raw.sourceType === "chapter" || raw.sourceType === "outline" ? raw.sourceType : undefined,
     sourceSequence: normalizePositiveInteger(raw.sourceSequence),
     revision: normalizePositiveInteger(raw.revision),
@@ -98,14 +110,26 @@ export function normalizeChapterSnapshot(
     isHistorical: typeof raw.isHistorical === "boolean" ? raw.isHistorical : undefined,
     validationWarnings: normalizeValidationWarnings(raw.validationWarnings),
     memorySyncedAt: normalizeSnapshotText(raw.memorySyncedAt) || undefined,
-    characterDetails: normalizeSnapshotDetailRecord<CharacterDetail>(raw.characterDetails),
-    locationDetails: normalizeSnapshotDetailRecord<LocationDetail>(raw.locationDetails),
-    organizationDetails: normalizeSnapshotDetailRecord<OrganizationDetail>(raw.organizationDetails),
-    itemDetails: normalizeSnapshotDetailRecord<ItemDetail>(raw.itemDetails),
+    characterDetails: memories ? undefined : normalizeSnapshotDetailRecord<CharacterDetail>(raw.characterDetails),
+    locationDetails: memories ? undefined : normalizeSnapshotDetailRecord<LocationDetail>(raw.locationDetails),
+    organizationDetails: memories ? undefined : normalizeSnapshotDetailRecord<OrganizationDetail>(raw.organizationDetails),
+    itemDetails: memories ? undefined : normalizeSnapshotDetailRecord<ItemDetail>(raw.itemDetails),
     // 用专门的归一化器而不是 normalizeSnapshotDetailRecord：分类是**闭集**，
     // 模型偶尔会回「其他」「重要」这类词，直接落盘会在读取侧变成无意义的键。
-    itemCategories: normalizeItemCategoryRecord(raw.itemCategories),
-    eventDetails: normalizeSnapshotDetailRecord<EventDetail>(raw.eventDetails),
+    itemCategories: memories ? undefined : normalizeItemCategoryRecord(raw.itemCategories),
+    eventDetails: memories ? undefined : normalizeSnapshotDetailRecord<EventDetail>(raw.eventDetails),
+  }
+}
+
+/** 新快照只保存有证据的原始记录，旧格式在读盘时保留。 */
+export function snapshotForStorage(snapshot: ChapterSnapshot) {
+  if (snapshot.formatVersion !== 2) return snapshot
+  return {
+    formatVersion: snapshot.formatVersion, chapterId: snapshot.chapterId, chapterNumber: snapshot.chapterNumber,
+    chapterTitle: snapshot.chapterTitle, sourceHash: snapshot.sourceHash, sourceType: snapshot.sourceType,
+    sourceSequence: snapshot.sourceSequence, snapshotId: snapshot.snapshotId, revision: snapshot.revision,
+    supersedes: snapshot.supersedes, isHistorical: snapshot.isHistorical, memorySyncedAt: snapshot.memorySyncedAt,
+    summary: snapshot.summary, memories: snapshot.memories, endingHook: snapshot.endingHook, validationWarnings: snapshot.validationWarnings,
   }
 }
 

@@ -160,7 +160,7 @@ describe("snapshot-history", () => {
     expect(restored.isHistorical).toBe(false)
   })
 
-  it("rebuilds current projection and derived memory files when restoring snapshot history", async () => {
+  it("恢复历史快照时重建派生记忆，历史实体留给维护工具", async () => {
     const { restoreSnapshotHistory } = await vi.importActual<typeof import("./chapter-ingest")>("./chapter-ingest")
     mockCreateDirectory.mockReset()
     mockWriteFileAtomic.mockReset()
@@ -198,14 +198,7 @@ describe("snapshot-history", () => {
 
     await restoreSnapshotHistory("/project", 3, "2026-05-22T09-30-00-000Z.snapshot.json")
 
-    expect(mockWriteFileAtomic).toHaveBeenCalledWith(
-      "/project/wiki/entities/林烬.md",
-      expect.stringContaining('snapshot_id: "chapter-3-r2"'),
-    )
-    expect(mockWriteFileAtomic).toHaveBeenCalledWith(
-      "/project/wiki/entities/手机.md",
-      expect.stringContaining('source_revision: 2'),
-    )
+    expect(mockWriteFileAtomic.mock.calls.some(([path]) => path.startsWith("/project/wiki/entities/"))).toBe(false)
     expect(mockWriteFileAtomic).toHaveBeenCalledWith(
       "/project/wiki/memory/character-states.md",
       expect.stringContaining("林烬"),
@@ -236,7 +229,7 @@ describe("context-pack freshness", () => {
     })
   })
 
-  it("buildContextPack excludes stale query matches and keeps the latest authoritative memory", async () => {
+  it("buildContextPack excludes stale queries and entities even with current snapshot metadata", async () => {
     const emptyTree: FileNode[] = []
     mockListDirectory.mockResolvedValue(emptyTree)
     mockSearchWiki.mockImplementation(async (_projectPath, query) => {
@@ -294,7 +287,7 @@ describe("context-pack freshness", () => {
 
     const pack = await buildContextPack("/project", "写第12章，继续推进修炼体系", 12)
 
-    expect(pack.searchResults).toContain("灵石")
+    expect(pack.searchResults).not.toContain("灵石")
     expect(pack.searchResults).not.toContain("旧查询")
     expect(pack.searchResults).not.toContain("手机")
   })

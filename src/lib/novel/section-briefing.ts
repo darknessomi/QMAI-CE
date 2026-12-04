@@ -1,3 +1,4 @@
+import { isWritingPersona } from "./persona-skill-types"
 /**
  * 本节速记 - 上下文筛选机制
  * 根据本章细纲，从追踪数据中筛选出本节所需的角色状态、伏笔信息和世界观约束
@@ -17,8 +18,10 @@ import {
   capOutlineSourcesToBudget,
   loadOutlineDocumentIndex,
 } from "./outline-context-index"
-import { chapterSnapshotNumbersFrom } from "./chapter-memory-dot"
-import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "./chapter-ingest"
+import type { ChapterSnapshot } from "./chapter-ingest"
+import { buildMemoryProjection } from "./memory-rebuild"
+import { chapterOutlineCharacterNames } from "./persona-outline-sync"
+import { loadExtractionHistory } from "./extract-established-context"
 import {
   collectItemRecords,
   formatItemBriefings,
@@ -28,77 +31,8 @@ import {
 const RELEVANT_FORESHADOWING_MAX_CHARS = 6_000
 const RELEVANT_ITEMS_MAX_CHARS = 4_000
 
-/**
- * 往前看多少章的快照来找道具。
- *
- * 有上限是必要的：`buildSectionBriefing` 在每次装配上下文时都会跑，
- * 无上限地读快照会让长篇（上千章）的打开成本随书长线性增长。
- * 30 章足够覆盖「还在用的道具」——真正的老道具如果本章被点名，
- * 靠下面「名字出现在本章文本里」那条口径仍可能命中更早的快照吗？不会，
- * 所以这里取 30 而不是 10：宁可多读几个小 JSON，也不要漏掉长线道具。
- */
-const ITEM_LOOKBACK_SNAPSHOTS = 30
-
 /** 一次最多列几件道具，避免「道具清单」把速记挤爆。 */
 const MAX_BRIEFING_ITEMS = 20
-
-/**
- * 读本章之前最近的若干章节快照，用于提取「当前持有者」这类状态。
- *
- * 只取**章节**快照（`n > 0`）：大纲快照（负数）里的 items 是**规划**，
- * 其 holder 是模型对未来剧情的推测，拿来当「当前持有者」会误导正文。
- * 失败一律吞掉并返回空数组 —— 本节速记是锦上添花，
- * 任何一次快照读取异常都不该让整次生成失败。
- */
-async function loadRecentChapterSnapshots(
-  projectPath: string,
-  chapterNumber: number,
-  readable?: ReadonlyMap<number, string>,
-): Promise<ChapterSnapshot[]> {
-  try {
-    const numbers = chapterSnapshotNumbersFrom(await listSnapshots(projectPath))
-      .filter((n) => n < chapterNumber && (!readable || readable.has(n)))
-      .slice(-ITEM_LOOKBACK_SNAPSHOTS)
-    const snapshots = await Promise.all(numbers.map((n) => loadSnapshot(projectPath, n)))
-    return snapshots.filter((snapshot): snapshot is ChapterSnapshot => Boolean(snapshot))
-  } catch {
-    return []
-  }
-}
-
-/**
- * 从细纲文本中提取出场角色名
- */
-function extractCharacterNames(chapterOutlineContent: string): string[] {
-  const names = new Set<string>()
-
-  // 查找"出场角色/人物/参与角色"等标题行后的内容
-  const headerPatterns = [
-    /出场角色[：:]\s*([^\n]+)/i,
-    /参与角色[：:]\s*([^\n]+)/i,
-    /角色[：:]\s*([^\n]+)/i,
-    /人物[：:]\s*([^\n]+)/i,
-  ]
-  for (const pattern of headerPatterns) {
-    const match = chapterOutlineContent.match(pattern)
-    if (match) {
-      const chars = match[1].split(/[、，,]+/).map((c) => c.trim()).filter((c) => c.length >= 2)
-      for (const c of chars) names.add(c)
-    }
-  }
-
-  // 查找 Markdown 列表项中的候选名（单行列表，2-10 个字符）
-  const listPattern = /^[-*]\s+(.{2,10}?)(?:[（(].*?[）)]|\s*[-—–]|\s*$)/gm
-  let m: RegExpExecArray | null
-  while ((m = listPattern.exec(chapterOutlineContent)) !== null) {
-    const candidate = m[1].trim()
-    if (candidate.length >= 2 && !/^[\d①②③④⑤⑥⑦⑧⑨⑩]+$/.test(candidate)) {
-      names.add(candidate)
-    }
-  }
-
-  return Array.from(names)
-}
 
 /**
  * 从细纲文本中提取伏笔相关线索
@@ -128,6 +62,7 @@ export async function buildSectionBriefing(
   chapterOutlineContent: string,
   task = "",
   readable?: ReadonlyMap<number, string>,
+  scopedHistory?: ChapterSnapshot[],
 ): Promise<{ text: string; characterBriefs: OutlineCharacterBrief[] }> {
   const sections: string[] = []
   let characterBriefs: OutlineCharacterBrief[] = []
@@ -135,18 +70,20 @@ export async function buildSectionBriefing(
   const matchingText = [task, trimmedOutline].filter(Boolean).join("\n")
 
   // ── 1. 提取出场角色并筛选角色状态 ──────────────────
-  const characterNames = extractCharacterNames(matchingText)
+  const characterNames = chapterOutlineCharacterNames(matchingText)
+  const history = scopedHistory ?? (chapterNumber ? await loadExtractionHistory(projectPath, chapterNumber, readable).catch(() => []) : [])
+  const asOf = history.length ? buildMemoryProjection(history) : undefined
+  const visible = (number: number) => (!chapterNumber || number < chapterNumber) && (!readable || readable.has(number))
 
   if (characterNames.length > 0) {
     const charStore = await loadCharacterStates(projectPath)
     const briefs: string[] = []
 
-    if (charStore) {
+    if (charStore || asOf) {
       for (const name of characterNames) {
-        const match = charStore.characters.find(
-          (c) => c.characterName.includes(name) || name.includes(c.characterName),
-        )
-        if (match && (!chapterNumber || match.lastUpdatedChapter < chapterNumber) && (!readable || readable.has(match.lastUpdatedChapter))) {
+        const match = charStore?.characters.find(c => c.characterName === name && visible(c.lastUpdatedChapter))
+          ?? asOf?.characters.characters.find(c => c.characterName === name)
+        if (match) {
           const parts: string[] = [`**${match.characterName}**`]
           parts.push(match.status || "正常")
           if (match.currentLocation && match.currentLocation !== "未知") {
@@ -173,7 +110,7 @@ export async function buildSectionBriefing(
       loadPersonaSkillIndex(projectPath),
     ])
     const query = normalizePersonaName(matchingText)
-    const matchedPeople = personas.skills.filter((meta) => matchesPersonaName(query, [meta.characterName, ...meta.aliases]))
+    const matchedPeople = personas.skills.filter((meta) => isWritingPersona(meta) && matchesPersonaName(query, [meta.characterName, ...meta.aliases]))
     characterBriefs = await selectRelevantCharacterBriefs(outlineIndex, matchingText, matchedPeople)
 
     const outlineForeshadowing = capOutlineSourcesToBudget(
@@ -194,7 +131,12 @@ export async function buildSectionBriefing(
 
   const foreshadowingHints = extractForeshadowingHints(matchingText)
 
-  const relevantForeshadowing = fStore.items.filter((f) => {
+  const byName = new Map(asOf?.foreshadows.items.map(f => [f.name, f]))
+  for (const f of fStore.items) {
+    if (f.status === "abandoned") { byName.delete(f.name); continue }
+    if ([f.plantedChapter, ...f.advancedChapters, ...(f.resolvedChapter ? [f.resolvedChapter] : [])].every(visible)) byName.set(f.name, f)
+  }
+  const relevantForeshadowing = [...byName.values()].filter((f) => {
     if (f.status === "abandoned") return false
     const sources = [f.plantedChapter, ...f.advancedChapters, ...(f.resolvedChapter ? [f.resolvedChapter] : [])]
     if (sources.some(n => n >= chapterNumber || (readable && !readable.has(n)))) return false
@@ -257,7 +199,7 @@ export async function buildSectionBriefing(
   // 巧合的是 `sectionBriefing` 的依赖前缀**本来就含 `.qmai/novel/snapshots/`**，
   // 且它已在 TASK_SCOPED_SOURCES 里，故新读快照不需要动缓存接线。
   const itemBriefings = selectBriefingItems(
-    collectItemRecords(await loadRecentChapterSnapshots(projectPath, chapterNumber, readable)),
+    collectItemRecords(history),
     { characterNames, matchingText, limit: MAX_BRIEFING_ITEMS },
   )
   if (itemBriefings.length > 0) {

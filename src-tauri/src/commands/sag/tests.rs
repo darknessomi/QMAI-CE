@@ -80,7 +80,10 @@ fn chunking_keeps_unicode_source_coordinates_and_markdown_heading_context() {
     let span = &chunks[0].spans[0];
     assert_eq!((span.start_line, span.start_column), (6, 1));
     assert_eq!((span.end_line, span.end_column), (6, 14));
-    assert_eq!(&input[span.start_byte..span.end_byte], "城门关闭。🙂商队仍在等候。");
+    assert_eq!(
+        &input[span.start_byte..span.end_byte],
+        "城门关闭。🙂商队仍在等候。"
+    );
     assert_eq!(chunks[1].heading, "第二天");
     assert_eq!(chunks[1].content, "河岸升起了薄雾。");
 }
@@ -121,7 +124,10 @@ fn resource_limits_reject_large_metadata_and_keep_long_plain_text_indexable() {
     assert!(chunks.len() > 2);
     assert!(chunks.first().unwrap().content.starts_with("河流 "));
     assert!(chunks.last().unwrap().content.ends_with("终点。"));
-    assert_eq!(chunks.last().unwrap().spans.last().unwrap().end_byte, long.len());
+    assert_eq!(
+        chunks.last().unwrap().spans.last().unwrap().end_byte,
+        long.len()
+    );
     for pair in chunks.windows(2) {
         assert!(pair[0].spans.last().unwrap().end_byte >= pair[1].spans[0].start_byte);
     }
@@ -638,11 +644,11 @@ fn verbatim_quotes_survive_metadata_whitespace_and_incremental_rename() {
         .is_empty());
 }
 
-/// Persistent test-only IPC bridge for the TypeScript production dedup runner.
+/// Test-only IPC bridge for chat context retrieval against the native SAG index.
 /// No credentials cross the child-process boundary; stdout contains results and usage only.
 #[tokio::test]
-#[ignore = "供显式启用的查重实测调用"]
-async fn sag_dedup_bridge() {
+#[ignore = "供显式启用的写作检索实测调用"]
+async fn sag_chat_bridge() {
     use std::io::{BufRead, Write};
     let mut config: Config = match std::env::var("QMAI_SAG_MOCK_URL") {
         Ok(endpoint) => {
@@ -689,17 +695,6 @@ async fn sag_dedup_bridge() {
             )
             .await
             .map(|hits| json!(hits)),
-            Some("sag_judge_pair") => sag_judge_pair(
-                input["projectPath"].as_str().unwrap().into(),
-                serde_json::from_value(input["sources"].clone()).unwrap(),
-                config.clone(),
-                input["left"].as_str().unwrap().into(),
-                input["right"].as_str().unwrap().into(),
-                Some("identity".into()),
-                id,
-            )
-            .await
-            .map(|p| json!(p)),
             _ => Err("未知评测命令".into()),
         };
         let calls = counter.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -772,97 +767,51 @@ fn writing_excludes_unattributed_page_text_even_with_a_warm_general_index() {
     drop(store::Store::open(project, files.clone(), None, &token).unwrap());
     let scope = store::fingerprint(project, files.clone(), Some(5)).unwrap();
     assert_eq!(scope.chapters.len(), 1);
-    let expected_pages = [&entity, &concept]
-        .into_iter()
-        .map(|path| {
-            let content = fs::read_to_string(path).unwrap();
-            let hash = Sha256::digest(content.trim_start_matches('\u{feff}').as_bytes());
-            (path.clone(), format!("{hash:x}"))
-        })
-        .collect();
-    assert_eq!(scope.pages, expected_pages);
+    assert!(scope.pages.is_empty());
     let store = store::Store::open(project, files, Some(5), &token).unwrap();
     assert_eq!(scope.fingerprint, store.fingerprint());
-    let hits = store
+    assert!(store
         .candidates(&text::match_query("渡口凭证"), None, &[], 50)
-        .unwrap();
-    let paths: std::collections::HashSet<_> = hits.iter().map(|hit| hit.path.clone()).collect();
-    assert_eq!(paths, [entity, concept].into_iter().collect());
-    store.verify(&hits, &token).unwrap();
-    assert!(!store
-        .quotations(hits.clone(), 5, &token)
         .unwrap()
         .is_empty());
-    fs::write(first, "---\nai_exclude: true\n---\n正文记录。").unwrap();
-    assert!(store.verify(&hits, &token).is_err());
-    assert!(store.quotations(hits, 5, &token).is_err());
+    assert_eq!(store.chunk_count().unwrap(), 1);
 }
 
-#[tokio::test]
-async fn mixed_page_routes_an_alias_to_readable_chapter_quotes_only() {
+#[test]
+#[ignore = "从指定 Red_Alert 作品只读复制样本，在临时库验证写作范围"]
+fn replay_entity_exclusion_from_book_copy() {
+    let book = std::path::PathBuf::from(std::env::var_os("QMAI_ENTITY_REPLAY_BOOK").unwrap());
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
+    let mut files = vec![];
+    for rel in [
+        "QM/chapters/第503章-拿货.md",
+        "QM/chapters/第505章-伸把手.md",
+        "QM/entities/广益毛巾厂.md",
+        "QM/entities/长者.md",
+    ] {
+        files.push(put(
+            &root,
+            rel,
+            &fs::read_to_string(book.join(rel)).unwrap(),
+        ));
+    }
+    let cancel = CancellationToken::new();
     let project = root.to_str().unwrap();
-    let chapter = |n, status, flag, line| {
-        put(&root, &format!("QM/chapters/第{n}章.md"),
-        &format!("---\nchapter_number: {n}\nchapter_status: {status}\nai_exclude: {flag}\n---\n陈远{line}。"))
-    };
-    let first = chapter(1, "final", false, "在渡口签收凭证");
-    let mixed = put(&root, "QM/entities/陈远.md", "---\nsource_sequence: 4\nsnapshot_id: outline-4-r1\naliases: [北岸来客]\nsources: ['001.snapshot.json','002.snapshot.json','003.snapshot.json','005.snapshot.json','outline-004.snapshot.json', 'unknown']\n---\n混合摘要里的秘密。");
-    let files = vec![
-        mixed.clone(),
-        first.clone(),
-        chapter(2, "draft", false, "草稿秘密"),
-        chapter(3, "final", true, "禁读秘密"),
-        chapter(5, "final", false, "未来秘密"),
-        chapter(4, "final", false, "无关来源秘密"),
-    ];
-    let token = CancellationToken::new();
-    drop(store::Store::open(project, files.clone(), None, &token).unwrap());
-    let scope = store::fingerprint(project, files.clone(), Some(5)).unwrap();
-    let store = store::Store::open(project, files.clone(), Some(5), &token).unwrap();
-    assert_eq!(store.fingerprint(), scope.fingerprint);
-    assert!(store
-        .candidates(&text::match_query("北岸来客"), None, &[], 10)
-        .unwrap()
-        .is_empty());
-    let ranked = retrieval::retrieve(
-        &store,
-        "北岸来客",
-        5,
-        Default::default(),
-        &token,
-        |mut candidates, evidence| {
-            for hit in candidates.iter().chain(&evidence) {
-                assert!(!hit.content.contains("秘密") || hit.path.ends_with("第4章.md"));
-                assert_ne!(hit.path, mixed);
-            }
-            for hit in &mut candidates {
-                hit.score = if hit.path == first { 1. } else { 0. };
-            }
-            std::future::ready(Ok(candidates))
-        },
-        |_, _, _| {},
-    )
-    .await
-    .unwrap();
-    let linked: Vec<_> = ranked
-        .into_iter()
-        .filter(|hit| hit.via_page.as_ref() == Some(&mixed))
-        .collect();
-    assert!(!linked.is_empty());
-    assert!(linked.iter().all(|hit| hit.path == first));
-    let quotes = store.quotations(linked.clone(), 5, &token).unwrap();
-    assert_eq!(quotes[0].content, "陈远在渡口签收凭证。");
-    assert_eq!(quotes[0].start_line, 6);
-    fs::write(&mixed, "---\nai_exclude: true\n---\n停用").unwrap();
-    assert!(store.verify(&linked, &token).is_err());
-    assert_ne!(
-        store.fingerprint(),
-        store::fingerprint(project, files, Some(5))
-            .unwrap()
-            .fingerprint
-    );
+    drop(store::Store::open(project, files.clone(), None, &cancel).unwrap());
+    let before = store::fingerprint(project, files.clone(), Some(506)).unwrap();
+    let writing = store::Store::open(project, files.clone(), Some(506), &cancel).unwrap();
+    let hits = writing
+        .candidates(&text::match_query("广益毛巾厂"), None, &[], 100)
+        .unwrap();
+    assert!(!hits.is_empty());
+    assert!(hits
+        .iter()
+        .all(|hit| hit.path == files[0] || hit.path == files[1]));
+    drop(writing);
+    fs::rename(root.join("QM/entities"), root.join("暂存")).unwrap();
+    let after = store::fingerprint(project, files, Some(506)).unwrap();
+    assert_eq!(before.fingerprint, after.fingerprint);
 }
 
 #[test]

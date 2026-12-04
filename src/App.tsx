@@ -145,15 +145,6 @@ function App() {
     if (!isCurrentProject(proj)) return
 
     try {
-      const { ensureQueueActive: restoreDedupQueue } = await import("@/lib/dedup-queue")
-      await restoreDedupQueue(proj.id, proj.path)
-    } catch (err) {
-      console.error("恢复去重队列失败:", err)
-    }
-
-    if (!isCurrentProject(proj)) return
-
-    try {
       const {
         ensureForeshadowingCleanupQueueActive: restoreForeshadowingCleanupQueue,
       } = await import("@/lib/foreshadowing-cleanup-queue")
@@ -628,12 +619,6 @@ function App() {
     setSelectedFile(null)
     useWikiStore.getState().setFileContent("")
     setActiveView("wiki")
-    useWikiStore.getState().setScheduledImportConfig({
-      enabled: false,
-      path: `${proj.path}/raw/sources`,
-      interval: 60,
-      lastScan: null,
-    })
     useWikiStore.getState().bumpDataVersion()
     await saveLastProject(proj)
 

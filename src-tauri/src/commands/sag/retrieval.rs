@@ -251,13 +251,7 @@ where
         let excluded: Vec<i64> = seen.iter().copied().collect();
         corpus.resolve_terms_in_scope(store, &mut terms, &excluded)?;
         let candidates = if hop == 0 {
-            let hits = store.writing_candidates(
-                query,
-                &expression,
-                None,
-                &excluded,
-                options.candidate_k,
-            )?;
+            let hits = store.candidates(&expression, None, &excluded, options.candidate_k)?;
             for c in hits.iter().take(5) {
                 protected.insert(c.id, c.clone());
             }
@@ -274,8 +268,7 @@ where
             let lists = terms
                 .iter()
                 .map(|term| {
-                    store.writing_candidates(
-                        &term.term,
+                    store.candidates(
                         &ranking,
                         Some(&quote(&term.term)),
                         &excluded,

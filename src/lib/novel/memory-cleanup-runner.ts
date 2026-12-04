@@ -1,3 +1,4 @@
+import { listChapterSources } from "./refresh-memory"
 import { createDirectory, deleteFile, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { isPathInside, normalizePath } from "@/lib/path-utils"
 import { streamChat } from "@/lib/llm-client"
@@ -8,14 +9,12 @@ import { parseLlmJsonObject } from "./book-analysis/llm-json"
 import { fingerprintText } from "./book-analysis/content-fingerprint"
 import { chapterSnapshotNumbersFromFileNames } from "./chapter-memory-dot"
 import { chapterSnapshotJsonPath, createRetrievalStore, loadSnapshot, rebuildDerivedMemoryFromSnapshots, replaceSnapshotForMemoryCleanup, type ChapterSnapshot } from "./chapter-ingest"
-import { buildChapterIngestOutput } from "./chapter-ingest-output"
-import { memoryProjectionPaths, rebuildMemoryEntityProjections } from "./graph-adapter"
 import { loadForeshadowingTracker } from "./foreshadowing-tracker"
 import { normalizeForeshadowingName } from "./foreshadowing-normalize"
 import { filterRemovedMemories, loadMemoryCleanupPolicy, saveMemoryCleanupPolicy, memoryPolicyPath, memoryRemovalKey, withMemoryWriteLock, MEMORY_FIELDS, type MemoryCleanupPolicy, type MemoryField } from "./memory-cleanup-policy"
 import { collectMemoryRecords, snapshotsInCleanupScope, MEMORY_CLEANUP_SYSTEM, parseMemoryCleanupIssues, type MemoryCleanupIssue, type MemoryCleanupRecord, type MemoryCleanupScan, type MemoryCleanupScope } from "./memory-cleanup"
 import { memoryAppearanceSubject, planMemoryCleanupRules, type MemoryCleanupRuleOptions, type MemoryCleanupRulePlan } from "./memory-cleanup-rules"
-import { buildPersonaChapterFacts, mergeLiveLines } from "./persona-skill-facts"
+import { buildPersonaChapterFacts, mergeLiveLines, rebuildPersonaMemoryFactsUnlocked } from "./persona-skill-facts"
 import { applyPersonaProfileEdits, splitPersonaSkillDocument } from "./persona-skill-profile"
 import { projectPersonaToOutline } from "./persona-projection-writer"
 import { loadPersonaSkillIndexStrict, personaSkillDocumentPath, personaSkillIndexPath, personaSkillLockKey, savePersonaSkillIndex, withPersonaSkillLock } from "./persona-skill-store"
@@ -193,21 +192,20 @@ export async function runMemoryCleanupScan(projectPath: string, config: LlmConfi
 }
 
 interface BackupFile { path: string; before: string | null; after?: string }
-interface CleanupBackup { version: 1; files: BackupFile[]; createdAt: number }
+interface CleanupBackup { version: 1; files: BackupFile[]; createdAt: number; memoryOnly?: boolean }
 function walk(nodes: FileNode[]): string[] { return nodes.flatMap((node) => node.is_dir ? walk(node.children ?? []) : [node.path]) }
 async function optionalTree(path: string): Promise<string[]> { return await fileExists(path) ? walk(await listDirectory(path)) : [] }
 const allowedBackupPath = (relative: string) => !relative.split("/").includes("..") && !relative.includes("\\") && [
   ".qmai/novel/", ".qmai/persona-skills/", "wiki/memory/", "wiki/entities/", ".qmai/retrieval/",
 ].some((prefix) => relative.startsWith(prefix))
 
-async function captureBackup(projectPath: string, changed: ChapterSnapshot[], entityPaths: string[], snapshots: ChapterSnapshot[]): Promise<{ dir: string; backup: CleanupBackup }> {
+async function captureBackup(projectPath: string, changed: ChapterSnapshot[], snapshots: ChapterSnapshot[]): Promise<{ dir: string; backup: CleanupBackup }> {
   const pp = normalizePath(projectPath)
   const paths = new Set<string>([
     memoryPolicyPath(pp),
     ...["cognition-state", "character-states", "foreshadowing-tracker", "timeline"].map((n) => `${pp}/.qmai/novel/${n}.json`),
     ...["chapter-snapshots", "character-cognition", "character-states", "foreshadowing-tracker", "timeline", "canon-facts", "conflicts"].map((n) => `${pp}/wiki/memory/${n}.md`),
     `${pp}/wiki/memory/writing-progress.md`,
-    ...entityPaths,
   ])
   for (const snapshot of changed) {
     const json = chapterSnapshotJsonPath(pp, snapshot.chapterNumber)
@@ -233,7 +231,7 @@ async function captureBackup(projectPath: string, changed: ChapterSnapshot[], en
     files.push({ path: relative, before: await fileExists(path) ? await readFile(path) : null })
   }
   const dir = `${historyRoot(pp)}/${Date.now()}-${crypto.randomUUID()}`
-  const backup: CleanupBackup = { version: 1, files, createdAt: Date.now() }
+  const backup: CleanupBackup = { version: 1, files, createdAt: Date.now(), memoryOnly: snapshots.some(s => s.formatVersion === 2) }
   await createDirectory(dir)
   await writeFileAtomic(`${dir}/backup.json`, JSON.stringify(backup))
   return { dir, backup }
@@ -257,7 +255,7 @@ async function refreshChangedPersonaOutlines(projectPath: string, files: BackupF
     const index = await loadPersonaSkillIndexStrict(projectPath)
     for (const meta of index?.skills ?? []) {
       const path = personaSkillDocumentPath(projectPath, meta.id)
-      if (changed.has(path)) await projectPersonaToOutline(projectPath, meta, await readFile(path), true)
+      if (!meta.editedByUser && meta.origin !== "manual" && changed.has(path)) await projectPersonaToOutline(projectPath, meta, await readFile(path), true)
     }
   } catch (error) {
     console.warn("记忆清理后的人物小传投影未同步", error)
@@ -270,11 +268,17 @@ async function rebuildPersonaFacts(projectPath: string, snapshots: ChapterSnapsh
   if (!index) return
   let dirty = false
   for (const meta of index.skills) {
+    if (meta.memoryFactChapters?.length || meta.editedByUser || meta.origin === "manual") continue
     const path = personaSkillDocumentPath(projectPath, meta.id)
     if (!await fileExists(path)) continue
     const document = await readFile(path), parsed = splitPersonaSkillDocument(document)
-    const sources = snapshots.filter((s) => s.chapterNumber > 0 && s.characters.some((name) => [meta.characterName, ...meta.aliases].includes(name)))
-    if (!sources.some((s) => changed.has(s.chapterNumber))) continue
+    const names = [meta.characterName, ...meta.aliases]
+    const sources = snapshots.filter((s) => s.chapterNumber > 0 && (s.formatVersion === 2
+      ? s.memories?.some((m) => (m.subject && names.includes(m.subject)) || (m.alias && names.includes(m.alias)))
+      : s.characters.some((name) => names.includes(name))))
+    const containsChangedFact = [...changed].some((number) => new RegExp(`第\\s*${number}\\s*章`).test(
+      [parsed.fields["当前状态"], parsed.fields["认知变化"]].join("\n")))
+    if (!sources.some((s) => changed.has(s.chapterNumber)) && !containsChangedFact) continue
     const facts = sources.map((s) => buildPersonaChapterFacts(s, meta.characterName, meta.aliases))
     const oldState = parsed.fields["当前状态"] ?? ""
     const generatedState = /^第\s*(-?\d+)\s*章[：:]/.test(oldState)
@@ -321,19 +325,8 @@ export async function applyMemoryCleanup(projectPath: string, scan: MemoryCleanu
     const changedFields = new Set([...remove].map((id) => current.get(id)!.field))
     const changed = snapshots.filter((s) => changedNumbers.has(s.chapterNumber))
     const next = snapshots.map((s) => filterRemovedMemories(s, nextPolicy))
-    const changedPatches = changed.flatMap((snapshot) => {
-      // Compare the content before revision/timestamp changes, so a single
-      // empty foreshadowing item does not rewrite every entity in its chapter.
-      const before = buildChapterIngestOutput(snapshot, { now: "" }).wikiUpdatePatch
-      const after = buildChapterIngestOutput(next.find((s) => s.chapterNumber === snapshot.chapterNumber)!, { now: "" }).wikiUpdatePatch
-      const oldEntries = new Map(before.entries.map((entry) => [entry.entryId, entry]))
-      const newEntries = new Map(after.entries.map((entry) => [entry.entryId, entry]))
-      const differs = (id: string) => JSON.stringify(oldEntries.get(id)) !== JSON.stringify(newEntries.get(id))
-      return [{ ...before, entries: before.entries.filter((entry) => differs(entry.entryId)) }, { ...after, entries: after.entries.filter((entry) => differs(entry.entryId)) }]
-    })
-    const entityPaths = memoryProjectionPaths(projectPath, changedPatches)
     report(onLog, `正在备份 ${changed.length} 章来源`)
-    const { dir, backup } = await captureBackup(projectPath, changed, entityPaths, snapshots)
+    const { dir, backup } = await captureBackup(projectPath, changed, snapshots)
     report(onLog, `已备份至 ${dir}`)
     try {
       await saveMemoryCleanupPolicy(projectPath, nextPolicy)
@@ -344,12 +337,15 @@ export async function applyMemoryCleanup(projectPath: string, scan: MemoryCleanu
       }
       if (rewritten.length) report(onLog, `正在重写来源快照 ${rewritten.length}/${rewritten.length}`)
       const committed = await readSnapshots(projectPath)
-      const patches = committed.filter((s) => s.chapterNumber > 0).map((s) => buildChapterIngestOutput(s).wikiUpdatePatch)
       report(onLog, "正在重建派生记忆")
       await rebuildDerivedMemoryFromSnapshots(projectPath, undefined, { fields: [...changedFields] })
-      report(onLog, "正在同步人物页和人设事实")
-      await rebuildMemoryEntityProjections(projectPath, patches, entityPaths, changed, committed)
-      await rebuildPersonaFacts(projectPath, committed, changedNumbers, changedFields)
+      report(onLog, "正在同步已建档人物的事实")
+      const changedLegacyNumbers = new Set(changed.filter(s => s.formatVersion !== 2).map(s => s.chapterNumber))
+      if (changedLegacyNumbers.size) await rebuildPersonaFacts(projectPath, committed, changedLegacyNumbers, changedFields)
+      if (backup.memoryOnly) {
+        const sources = await listChapterSources(normalizePath(projectPath))
+        await rebuildPersonaMemoryFactsUnlocked(projectPath, committed.filter(s => sources.get(s.chapterNumber)?.readableFinal))
+      }
       const mutatedPaths: string[] = []
       for (let index = 0; index < backup.files.length; index++) {
         if (index % 200 === 0) report(onLog, `正在核对改动 ${index + 1}/${backup.files.length}`)
@@ -372,7 +368,7 @@ export async function applyMemoryCleanup(projectPath: string, scan: MemoryCleanu
       backup.files = backup.files.filter((file) => mutated.has(`${normalizePath(projectPath)}/${file.path}`))
       await writeFileAtomic(`${dir}/backup.json`, JSON.stringify(backup))
       await writeFileAtomic(lastPath(projectPath), JSON.stringify({ dir }))
-      await refreshChangedPersonaOutlines(projectPath, backup.files)
+      if (!backup.memoryOnly) await refreshChangedPersonaOutlines(projectPath, backup.files)
       clearGraphCache(); useWikiStore.getState().bumpDataVersion()
       onLog?.(`已从来源删除 ${remove.size} 条，完成 JSON、Markdown、检索索引和缓存同步。`)
       return remove.size
@@ -446,7 +442,7 @@ export async function undoLastMemoryCleanup(projectPath: string, onLog?: Log): P
     }
     onLog?.("正在从备份恢复记忆文件")
     await restoreFiles(projectPath, backup)
-    await refreshChangedPersonaOutlines(projectPath, backup.files)
+    if (!backup.memoryOnly) await refreshChangedPersonaOutlines(projectPath, backup.files)
     await deleteFile(lastPath(projectPath))
     clearGraphCache(); useWikiStore.getState().bumpDataVersion()
   }))

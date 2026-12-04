@@ -1,7 +1,17 @@
 import { confirmAction } from "@/lib/confirm-action"
 import { useEffect, useState } from "react"
+import { readFile } from "@/commands/fs"
+import { CHAPTER_MEMORY_FIELDS, readChapterMemories, unverifiedQuoteMessages, type ChapterMemory } from "@/lib/novel/chapter-memory-records"
+import { listChapterSources } from "@/lib/novel/refresh-memory"
+import { parseFrontmatter } from "@/lib/frontmatter"
+import { normalizeChapterSnapshot, snapshotForStorage } from "@/lib/novel/snapshot-format"
 import { useTranslation } from "react-i18next"
 import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, type ChapterSnapshot, type SnapshotHistoryEntry } from "@/lib/novel/chapter-ingest"
+
+const memoryDetails = {
+  subject: "主体", alias: "原文同人代称", holder: "持有者", leader: "负责人", ability: "能力",
+  limitation: "限制", relation: "关系", target: "关系对象", attribute: "属性", value: "属性值",
+} as const
 
 interface SnapshotViewerProps {
   projectPath: string
@@ -148,13 +158,18 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     setSaving(true)
     setSaveMessage("")
     try {
+      if (draft.formatVersion === 2) {
+        const source = (await listChapterSources(projectPath)).get(chapterNumber)
+        if (!source) throw new Error("未找到这份快照的章节正文")
+        readChapterMemories(draft.memories, parseFrontmatter(await readFile(`${projectPath}/${source.filePath}`)).body)
+      }
       const result = await syncSnapshotToMemory(projectPath, draft)
-      const updatedSnapshot = { ...draft, memorySyncedAt: result.memorySyncedAt }
+      const updatedSnapshot = normalizeChapterSnapshot({ ...draft, memorySyncedAt: result.memorySyncedAt })!
       await refreshHistory()
       setSnapshot(updatedSnapshot)
       setDraft(updatedSnapshot)
       setEditing(false)
-      setSaveMessage(t("novel.snapshot.syncMemorySuccess", { count: result.writtenEntityPaths.length }))
+      setSaveMessage("已同步到小说记忆，后续写作将使用更新后的记忆。")
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setSaveMessage(`保存失败：${message}`)
@@ -191,9 +206,45 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
     setDraft((current) => current ? updateTextField(current, key, value) : current)
   }
 
+  const updateMemories = (memories: ChapterMemory[]) => setDraft((current) => current && { ...current, memories })
+
+  const renderMemories = (data: ChapterSnapshot, editable: boolean) => {
+    const rows = data.memories ?? []
+    return <div className="space-y-3">
+      {rows.map((memory, index) => {
+        const change = (updates: Partial<ChapterMemory>) => updateMemories(rows.map((m, i) => i === index ? { ...m, ...updates } : m))
+        return <div key={index} className="space-y-1 border-b border-border py-2 text-sm">
+          {editable ? <>
+            <select className="rounded border border-border bg-background p-1" aria-label="记忆类别" value={memory.field}
+              onChange={(e) => change({ field: e.target.value as ChapterMemory["field"] })}>
+              {CHAPTER_MEMORY_FIELDS.map((field) => <option key={field} value={field}>{t(`novel.snapshot.${field}`)}</option>)}
+            </select>
+            <EditableTextSection title="记忆" value={memory.text} onChange={(text) => change({ text })} />
+            <EditableTextSection title="原文依据" value={memory.quote} onChange={(quote) => change({ quote })} />
+            <details><summary className="cursor-pointer text-xs">身份、关系与约束</summary>
+              {Object.entries(memoryDetails).map(([key, label]) => <label key={key} className="my-1 flex items-center gap-2">
+                {label}<input className="flex-1 rounded border border-border bg-background px-1" value={memory[key as keyof typeof memoryDetails] ?? ""}
+                  onChange={(e) => change({ [key]: e.target.value })} />
+              </label>)}
+            </details>
+            <button className="text-xs underline" onClick={() => updateMemories(rows.filter((_, i) => i !== index))}>移除此条</button>
+          </> : <>
+            <p className="text-xs text-muted-foreground">{t(`novel.snapshot.${memory.field}`)}</p>
+            <p>{memory.text}</p>
+            {memory.subject && memory.target && memory.relation && <p>{memory.subject} → {memory.relation} → {memory.target}</p>}
+            <blockquote className="border-l-2 border-border pl-2 text-muted-foreground">第{data.chapterNumber}章原文　{memory.quote}</blockquote>
+          </>}
+        </div>
+      })}
+      {editable && <button className="rounded border border-border p-1 text-sm" onClick={() => updateMemories([...rows, { field: "events", text: "", quote: "" }])}>添加记忆</button>}
+    </div>
+  }
+
   const renderReadOnly = (data: ChapterSnapshot) => (
     <div className="space-y-2">
       <TextSection title={t("novel.snapshot.summary")} content={data.summary} />
+      <Section title="引文核验提示" items={unverifiedQuoteMessages(data.validationWarnings)} />
+      {data.formatVersion === 2 ? renderMemories(data, false) : <>
       <Section title={t("novel.snapshot.characters")} items={data.characters} />
       <Section title={t("novel.snapshot.locations")} items={data.locations} />
       <Section title={t("novel.snapshot.organizations")} items={data.organizations} />
@@ -206,6 +257,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       <Section title={t("novel.snapshot.newCanonFacts")} items={data.newCanonFacts} />
       <Section title={t("novel.snapshot.timelineEvents")} items={data.timelineEvents} />
       <Section title={t("novel.snapshot.conflicts")} items={data.conflicts} />
+      </>}
       <TextSection title={t("novel.snapshot.endingHook")} content={data.endingHook} />
     </div>
   )
@@ -213,6 +265,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
   const renderEditor = (data: ChapterSnapshot) => (
     <div className="space-y-2">
       <EditableTextSection title={t("novel.snapshot.summary")} value={data.summary} onChange={(value) => editText("summary", value)} />
+      {data.formatVersion === 2 ? renderMemories(data, true) : <>
       <EditableListSection title={t("novel.snapshot.characters")} value={data.characters} onChange={(value) => editList("characters", value)} />
       <EditableListSection title={t("novel.snapshot.locations")} value={data.locations} onChange={(value) => editList("locations", value)} />
       <EditableListSection title={t("novel.snapshot.organizations")} value={data.organizations} onChange={(value) => editList("organizations", value)} />
@@ -225,6 +278,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       <EditableListSection title={t("novel.snapshot.newCanonFacts")} value={data.newCanonFacts} onChange={(value) => editList("newCanonFacts", value)} />
       <EditableListSection title={t("novel.snapshot.timelineEvents")} value={data.timelineEvents} onChange={(value) => editList("timelineEvents", value)} />
       <EditableListSection title={t("novel.snapshot.conflicts")} value={data.conflicts} onChange={(value) => editList("conflicts", value)} />
+      </>}
       <EditableTextSection title={t("novel.snapshot.endingHook")} value={data.endingHook} onChange={(value) => editText("endingHook", value)} />
     </div>
   )
@@ -348,7 +402,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
                 </button>
                 {showJson && (
                   <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
-                    {JSON.stringify({ ...(editing && draft ? draft : snapshot), graphNodes: undefined, graphEdges: undefined }, null, 2)}
+                    {JSON.stringify({ ...snapshotForStorage(editing && draft ? draft : snapshot), graphNodes: undefined, graphEdges: undefined }, null, 2)}
                   </pre>
                 )}
               </div>

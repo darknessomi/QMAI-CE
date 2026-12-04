@@ -8,8 +8,7 @@ interface WikiTemplate {
   extraDirs: string[]
 }
 
-const BASE_SCHEMA_TYPES = `| entity | wiki/entities/ | Named things (people, tools, organizations, datasets) |
-| concept | wiki/concepts/ | Ideas, techniques, phenomena, frameworks |
+const BASE_SCHEMA_TYPES = `| concept | wiki/concepts/ | Ideas, techniques, phenomena, frameworks |
 | source | wiki/sources/ | Papers, articles, talks, books, blog posts |
 | query | wiki/queries/ | Open questions under active investigation |
 | comparison | wiki/comparisons/ | Side-by-side analysis of related entities |

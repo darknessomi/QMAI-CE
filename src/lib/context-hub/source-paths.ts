@@ -13,13 +13,13 @@ const DATA_SOURCE_KINDS: Record<string, ContextSourceKind[]> = {
   fallbackForeshadowingStates: ["memory", "entity"],
   fallbackTimeline: ["memory"],
   relatedSettings: ["entity", "setting", "reference"],
-  canonRules: ["entity", "setting", "reference"],
+  canonRules: ["outline", "setting"],
   sourceCanon: ["setting"],
-  writingStyle: ["entity", "setting", "reference"],
+  writingStyle: ["setting", "reference"],
   searchResults: ["chapter", "outline", "memory", "setting", "entity", "snapshot"],
   graphSearchResults: ["chapter", "outline", "memory", "setting", "entity", "snapshot"],
   revisionFeedback: ["chapter", "snapshot"],
-  cognitionText: ["entity", "outline"],
+  cognitionText: ["entity", "outline", "snapshot", "chapter"],
   sectionBriefing: ["outline", "snapshot", "entity", "memory"],
   retrieval: ["retrieval"],
 }
@@ -39,7 +39,8 @@ export function classifyContextSourcePath(projectPath: string, path: string): Co
   if (relative.startsWith("wiki/chapters/")) return "chapter"
   if (relative.startsWith("wiki/outlines/")) return "outline"
   if (relative.startsWith("wiki/memory/")) return "memory"
-  if (relative.startsWith("wiki/entities/") || relative.startsWith("wiki/concepts/") || relative.startsWith("wiki/characters/")) return "entity"
+  if (relative.startsWith("wiki/entities/") || relative.startsWith("wiki/concepts/")) return "ignored"
+  if (relative.startsWith("wiki/characters/")) return "entity"
   if (relative.startsWith("wiki/settings/") || relative === "wiki/canon.md" || relative === "wiki/writing-style.md") return "setting"
   if (relative.startsWith("wiki/") && relative.endsWith(".md")) return "reference"
   if (relative === ".qmai/persona-skills/index.json") return "entity"
@@ -65,12 +66,13 @@ export function getDataSourceKinds(sourceName: string): ContextSourceKind[] {
  * 原则：宁可过覆盖、不可漏（漏了会命中过时缓存）。
  */
 export const SOURCE_DEPENDENCY_PREFIXES: Record<string, string[]> = {
-  cognitionText: [".qmai/novel/cognition-state.json", "wiki/outlines/"],
-  // 三个设定源可从任意知识库 Markdown 回退，使用上方的来源类别计算依赖戳。
+  cognitionText: [".qmai/novel/cognition-state.json", "wiki/outlines/", ".qmai/novel/snapshots/", "wiki/chapters/"],
+  canonRules: ["wiki/canon.md", "wiki/outlines/设定/"],
+  writingStyle: [".qmai/writing-style.json", "wiki/写作风格.md", "wiki/writing-style.md"],
   sourceCanon: [".qmai/novel/fanfic-canon.md"],
-  outline: ["wiki/outlines/"],
-  chapterOutline: ["wiki/outlines/"],
-  volumeContext: ["wiki/outlines/", "wiki/settings/", "wiki/canon.md"],
+  outline: [".qmai/persona-skills/index.json", "wiki/outlines/"],
+  chapterOutline: [".qmai/persona-skills/index.json", "wiki/outlines/"],
+  volumeContext: [".qmai/persona-skills/index.json", "wiki/outlines/", "wiki/settings/", "wiki/canon.md"],
   snapshots: [".qmai/novel/snapshots/", ".qmai/novel/revision-feedback.json"],
   recentChapterContents: ["wiki/chapters/"],
   fallbackRecentSummaries: ["wiki/chapters/"],

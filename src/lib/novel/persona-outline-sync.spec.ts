@@ -51,6 +51,11 @@ function castTable(...names: string[]): string {
 }
 
 describe("collectOutlineCharacters", () => {
+  it("视角行保留具名人物和稳定代称，岗位本身不建档", () => {
+    const request = req({ content: "- **视角**　陈远，长者，朝方医院总务员，省外贸经办员蔡文彬，中方外贸代表，船厂项目经理米勒" })
+    expect(collectOutlineCharacters(request).map(c => c.name)).toEqual(["陈远", "长者", "蔡文彬", "船厂项目经理米勒"])
+  })
+
   it("只从章纲角色列抽取名字，忽略重复与空行", () => {
     const request = req({ content: castTable("林清越", "", "林清越", "沈砚") })
     expect(collectOutlineCharacters(request).map((entry) => entry.name)).toEqual(["林清越", "沈砚"])

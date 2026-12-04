@@ -14,6 +14,7 @@ import { WikiReader } from "@/components/editor/wiki-reader"
 import { FilePreview } from "@/components/editor/file-preview"
 import { OutlineDualPreview } from "@/components/editor/outline-dual-preview"
 import { normalizeChapterWriting } from "@/lib/chapter-formatting"
+import { unverifiedQuoteMessages } from "@/lib/novel/chapter-memory-records"
 import { registerOpenDocument } from "@/lib/mcp/open-document"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
@@ -1319,6 +1320,7 @@ export function PreviewPanel() {
     const params = currentFinalChapterSave.params
     if (params) {
       const result = t(label, params as never)
+      if (currentFinalChapterSave.phase === "ingested" && params.quoteWarning) return `${result}　${params.quoteWarning}`
       return typeof result === "string" ? result : saveStatus
     }
     return label
@@ -1791,17 +1793,18 @@ export function PreviewPanel() {
     try {
       const { ingestChapter } = await import("@/lib/novel/chapter-ingest")
       const result = await ingestChapter(projectPath, filePath, resolveReviewModel(), ingestAbortController.signal, chapterNumberOverride)
+      const quoteWarnings = unverifiedQuoteMessages(result.snapshot?.validationWarnings)
       useImportProgressStore.getState().finishTask(ingestTaskId, result.snapshot ? "done" : "error", {
         completed: result.snapshot ? 1 : 0,
         total: 1,
         currentTitle: "",
         message: result.snapshot
-          ? `${chapterTitle} 提取完成`
+          ? [`${chapterTitle} 提取完成`, ...quoteWarnings].join("\n")
           : `${chapterTitle} 提取失败：${result.error ?? result.failReason ?? "未知错误"}`,
         error: result.error,
       })
       if (result.snapshot) {
-        updatePhase(false, "ingested", { chapter: result.snapshot.chapterNumber })
+        updatePhase(false, "ingested", { chapter: result.snapshot.chapterNumber, quoteWarning: quoteWarnings.join("　") })
       } else if (result.failReason === "invalid_chapter_number") {
         updatePhase(false, "ingest_no_chapter_number")
       } else {

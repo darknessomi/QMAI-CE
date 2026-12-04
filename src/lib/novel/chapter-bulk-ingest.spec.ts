@@ -159,6 +159,46 @@ describe("runBulkChapterIngest", () => {
     expect(ingestMock).toHaveBeenCalledTimes(2)
   })
 
+  it("按章推进，全量提取取消后恢复已保存的进度，每批只刷新一次", async () => {
+    const first = chapterFile("", "第1章", 1)
+    const second = chapterFile("", "第2章", 2)
+    const options = { mode: "all" as const, chapters: [{ path: second, chapterNumber: 2 }, { path: first, chapterNumber: 1 }] }
+    rebuild.mockClear()
+    ingestMock.mockImplementationOnce(async () => {
+      snapshot(1)
+      const task = runningTasks().find(t => t.status === "running")!
+      useImportProgressStore.getState().cancelTask(task.id)
+      return { snapshot: { chapterNumber: 1 } }
+    })
+    expect(await runBulkChapterIngest(project, options)).toMatchObject({ cancelled: true, succeeded: 1 })
+    expect(ingestMock.mock.calls.map(call => call[1])).toEqual([first])
+    expect(rebuild).toHaveBeenCalledTimes(1)
+    expect(await runBulkChapterIngest(project, options)).toMatchObject({ cancelled: false, succeeded: 1 })
+    expect(ingestMock.mock.calls.map(call => call[1])).toEqual([first, second])
+    expect(rebuild).toHaveBeenCalledTimes(2)
+  })
+
+  it("重提五章仅一章失败时在进度面板显示章号、标题和原因，同一批次续提只调用失败章", async () => {
+    const chapters = [506, 507, 508, 509, 510].map(chapterNumber => {
+      snapshot(chapterNumber)
+      const path = chapterFile("", `第${chapterNumber}章`, chapterNumber)
+      const title = chapterNumber === 508 ? "熟能生巧" : `第${chapterNumber}章`
+      return { path, chapterNumber, title }
+    })
+    const options = { mode: "all" as const, chapters }
+    const reason = "章节记忆的引文与正文不符：推车的是"
+    ingestMock.mockImplementation(async (_root, _path, _model, _signal, chapterNumber) =>
+      chapterNumber === 508 ? { snapshot: null, error: reason } : { snapshot: { chapterNumber } })
+
+    const first = await runBulkChapterIngest(project, options)
+    expect(first).toMatchObject({ total: 5, succeeded: 4, failed: 1 })
+    expect(runningTasks()[0].message).toContain(`第508章 熟能生巧：${reason}`)
+
+    ingestMock.mockClear().mockResolvedValue({ snapshot: { chapterNumber: 508 } })
+    expect(await runBulkChapterIngest(project, options)).toMatchObject({ total: 1, succeeded: 1, failed: 0 })
+    expect(ingestMock.mock.calls.map(call => call[4])).toEqual([508])
+  })
+
   it("子目录里的章节也要看得见（真实项目的章节常放在分卷目录下）", async () => {
     chapterFile("第一卷/", "第1章", 1)
     chapterFile("", "第2章", 2)
@@ -227,7 +267,7 @@ describe("runBulkChapterIngest：进度任务", () => {
 
     await runBulkChapterIngest(project)
 
-    expect(ingestMock.mock.calls[0][5]).toEqual({ allowDraft: true })
+    expect(ingestMock.mock.calls[0][5]).toMatchObject({ allowDraft: true, deferDerivedRebuild: true })
   })
 
   it("取消后停止循环、不继续提取后面的章节，并回报 cancelled", async () => {
@@ -350,6 +390,16 @@ describe("runBulkChapterIngest：进度任务", () => {
     const result = await runBulkChapterIngest(project)
 
     expect(result.failures).toEqual([{ name: "第1章", reason: "模型不可用" }])
+  })
+
+  it("已保存章节的未核验条数显示在批量结果中，保留成功计数", async () => {
+    chapterFile("", "第1章 入港", 1)
+    const message = "已跳过 2 条无法核验原文的记忆。"
+    ingestMock.mockResolvedValue({ snapshot: { chapterNumber: 1, validationWarnings: [{ type: "unverified_quote", message }] } })
+
+    const result = await runBulkChapterIngest(project)
+    expect(result).toMatchObject({ succeeded: 1, failed: 0, warnings: [`第1章 入港：${message}`] })
+    expect(runningTasks()[0]).toMatchObject({ status: "done", message: formatBulkChapterIngestResult(result) })
   })
 
   it("ingestChapter 抛异常不中断整批，算这一章失败", async () => {

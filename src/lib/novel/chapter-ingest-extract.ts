@@ -55,62 +55,18 @@ export function buildChapterExtractSystemPrompt(langReminder: string): string {
 export function buildChapterExtractUserPrompt(
   chapterNumber: number,
   chapterBody: string,
-  /**
-   * 已建立的设定（角色定位 + 已埋设伏笔）。
-   *
-   * 为什么要喂给提取：物品分类里的「没有意义」**不能孤立判断**。同一把钥匙，
-   * 第一次出现是闲笔，第 30 章揭示它是祖宅钥匙时就有意义了。只让模型看本章正文，
-   * 它只能凭「贵不贵重」猜，而正确口径是「是否与已建立的人物目标/伏笔/冲突相关」。
-   * 角色定位同样必要：不知道谁是主角/配角/反派，就无法把道具归到使用者那一栏。
-   *
-   * 缺省为空串时提示词与改造前**逐字节相同**（新项目还没有已建立内容），
-   * 这样既有长度预算测试与老项目的行为都不受影响。
-   */
   establishedContext = "",
   removed: readonly Pick<MemoryRemoval, "field" | "text">[] = [],
 ): string {
-  const body = sliceChapterExtractBody(chapterBody)
-  const established = establishedContext.trim()
-  const establishedBlock = established
-    ? `\n\n已建立的设定（仅用于判断物品归属与有无意义，不要在输出里复述）：\n${established}`
-    : ""
-  return `从以下章节提取结构化信息。
-
-章节编号：第${chapterNumber}章
-
+  const prior = establishedContext.trim()
+  return `提取第${chapterNumber}章对续写有用的记忆。仅输出 {"summary":"200字以内","memories":[],"endingHook":""}。
+每条 memories 必填 field、text、quote。quote 逐字摘取本段连续原文，足以核对结论。text 包含有关主体、动作和生效状态。只有影响后文的变化、责任、约束、期限、伏笔才记录，普通出场、外观和随手使用的物品略去。
+每条只写一项可独立核对的事实。先选足以证明它的连续原句，再写 text。逐一核对动作、主体、对象、数字、期限、生效状态和可选字段；引文缺哪一项，就删去该项或另开一条并给出它自己的引文。不同段落的事不能合写。若原句用「他」等代称，可向前扩引相邻句确定身份。引文必须取自当前正文。
+field 限 events（关键事件）、timelineEvents（时序节点）、foreshadowingChanges（text 以新增/推进/回收加冒号开头）、characterStateChanges（人物状态）、knowledgeChanges（谁知道或不知道什么）、relationshipChanges（关系变化）、newCanonFacts（持续生效的事实或约束）、conflicts（待核的不一致）。同一变化只记录一次。
+可选字符串字段仅在原文支持且影响后文时填写：subject（具体人或事物，人物同姓时用全名或岗位、场景区分），alias（原文明示的同人稳定代称），holder、leader、ability、limitation，relation 与 target（方向为 subject 到 target），attribute 与 value（同一主体的具体规格、金额或期限，含单位）。身份不确定时在 text 中说明疑问，省略不确定的关联。区别询价与成交、交货与到账、草签与生效。
+${prior ? `此前有效记忆（用于消歧和判断变化）：\n${prior}\n` : ""}${buildMemoryCleanupExclusions(removed)}
 章节正文：
-${body}${establishedBlock}${buildMemoryCleanupExclusions(removed)}
-
-输出 JSON：
-{
-  "chapterId": "chapter-${chapterNumber}",
-  "chapterNumber": ${chapterNumber},
-  "summary": "≤200字摘要",
-  "characters": [],
-  "characterAliases": {"正式名": ["昵称"]},
-  "locations": [],
-  "organizations": [],
-  "items": [],
-  "events": [],
-  "characterStateChanges": ["名:变化"],
-  "relationshipChanges": [],
-  "knowledgeChanges": ["名知道/不知道…"],
-  "foreshadowingChanges": ["新增/推进/回收:…"],
-  "newCanonFacts": [],
-  "timelineEvents": [],
-  "conflicts": [],
-  "endingHook": "",
-  "graphEdges": ["A->关系->B"],
-  "characterDetails": {"名": {"identity":"", "faction":"", "goals":"", "arcChange":""}},
-  "locationDetails": {"名": {"region":"", "type":"", "controller":"", "hiddenInfo":""}},
-  "organizationDetails": {"名": {"leader":"", "members":"", "goals":"", "resources":""}},
-  "itemDetails": {"名": {"holder":"", "previousHolders":"", "abilities":"", "limitations":"", "origin":""}},
-  "itemCategories": {"名": "主角使用|配角使用|反派使用|没有意义"},
-  "eventDetails": {"名": {"cause":"", "process":"", "relatedForeshadowing":"", "relatedConflicts":"", "followUpItems":""}}
-}
-
-规则：同一人物只进 characters 一次，昵称放入 characterAliases；无信息的 *Details 整段省略；graphEdges 关系必须是：${GRAPH_EDGE_RELATION_LABELS}。
-物品：items 收**本章出现过的**实体道具，itemCategories 的键必须与 items 一一对应。归类只看**有没有故事作用**，不看贵重：与已有人物目标/伏笔/冲突相关、或后续还会再用的，按实际使用者归「主角使用/配角使用/反派使用」；一笔带过、用完即弃、与任何人物目标和伏笔都无关的（路人递的茶、随手买的纸），归「没有意义」。`
+${sliceChapterExtractBody(chapterBody)}`
 }
 
 export function buildOutlineExtractSystemPrompt(langReminder: string): string {

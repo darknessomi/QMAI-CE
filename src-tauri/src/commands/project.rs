@@ -31,7 +31,6 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
     let dirs = [
         "raw/sources",
         "raw/assets",
-        "QM/entities",
         "QM/concepts",
         "QM/sources",
         "QM/queries",
@@ -58,7 +57,6 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
 |------|------|------|
 | chapter | QM/chapters/ | 章节正文 |
 | outline | QM/outlines/ | 大纲（总纲/分卷/章节） |
-| entity | QM/entities/ | 人物、地点、组织、物品 |
 | concept | QM/concepts/ | 设定、能力体系、世界观规则 |
 | source | QM/sources/ | 参考资料 |
 | query | QM/queries/ | 待解决的创作问题 |
@@ -555,7 +553,6 @@ pub fn validate_wiki_project_root(root: &Path) -> Result<(), String> {
 |------|------|------|
 | chapter | QM/chapters/ | 章节正文 |
 | outline | QM/outlines/ | 大纲（总纲/分卷/章节） |
-| entity | QM/entities/ | 人物、地点、组织、物品 |
 | concept | QM/concepts/ | 设定、能力体系、世界观规则 |
 | source | QM/sources/ | 参考资料 |
 | overview | QM/ | 概述页面 |
@@ -627,6 +624,7 @@ mod tests {
         validate_wiki_project_root(root).unwrap();
 
         assert!(root.join("QM").is_dir());
+        assert!(!root.join("QM/entities").exists());
         assert!(fs::read_to_string(root.join("schema.md"))
             .unwrap()
             .contains("QM/chapters/"));

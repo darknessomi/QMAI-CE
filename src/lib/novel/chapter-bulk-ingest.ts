@@ -4,6 +4,9 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { getOpenDocumentGuard } from "@/lib/mcp/open-document"
 import { normalizePath } from "@/lib/path-utils"
 import { useImportProgressStore } from "@/stores/import-progress-store"
+import { loadExtractionHistory } from "./extract-established-context"
+import { unverifiedQuoteMessages } from "./chapter-memory-records"
+import { buildSourceHash } from "./snapshot-format"
 import { hasPendingMemoryRefresh } from "./memory-refresh-status"
 import { chapterSnapshotJsonPath, finalizeProjectMemoryRebuild, ingestChapter } from "./chapter-ingest"
 import { isAiExcludedContent } from "./ai-exclude"
@@ -45,20 +48,23 @@ export interface BulkChapterIngestResult {
   cancelled: boolean
   emptyReason?: "no_chapters" | "already_extracted"
   failures: Array<{ name: string; reason: string }>
+  warnings?: string[]
 }
 
 export function formatBulkChapterIngestResult(result: BulkChapterIngestResult): string {
   if (result.cancelled) {
-    return `已取消章节记忆提取：计划 ${result.total} 个，已完成 ${result.succeeded} 个。`
+    return [`已取消章节记忆提取：计划 ${result.total} 个，已完成 ${result.succeeded} 个。`, ...(result.warnings ?? [])].join("\n")
   }
   if (result.total === 0) {
     return result.emptyReason === "already_extracted"
       ? "所有章节都已提取过，没有需要处理的未提取章节。"
       : "当前章节列表里没有可提取的章节。"
   }
-  if (result.failed === 0) return `一键提取完成：共 ${result.total} 个章节，成功 ${result.succeeded} 个。`
-  const preview = result.failures.slice(0, 3).map((item) => `${item.name}：${item.reason}`).join("；")
-  return `一键提取完成：共 ${result.total} 个章节，成功 ${result.succeeded} 个，失败 ${result.failed} 个。${preview}`
+  const details = result.failures.map((item) => `${item.name}：${item.reason}`)
+  const summary = result.failed
+    ? `章节记忆提取完成：成功 ${result.succeeded} 个，失败 ${result.failed} 个。`
+    : `一键提取完成：共 ${result.total} 个章节，成功 ${result.succeeded} 个。`
+  return [summary, ...details, ...(result.warnings ?? [])].join("\n")
 }
 
 interface ResolvedChapter {
@@ -130,7 +136,22 @@ async function markExtractedChapterFinal(path: string): Promise<void> {
  * `useImportProgressStore`，树里的进度条、取消按钮、章节行的「提取中」灰点
  * 全部读同一份状态 —— 界面上一秒的反馈都必须来自真实任务，不另做一套。
  */
-export async function runBulkChapterIngest(
+const runningBatches = new Map<string, { selection: string; result: Promise<BulkChapterIngestResult> }>()
+
+export function runBulkChapterIngest(projectPath: string, options: RunBulkChapterIngestOptions = {}): Promise<BulkChapterIngestResult> {
+  const root = normalizePath(projectPath)
+  const selection = JSON.stringify([options.mode ?? "pending", options.chapters?.map(c => normalizePath(c.path)).sort()])
+  const active = runningBatches.get(root)
+  if (active) {
+    if (active.selection === selection) return active.result
+    return Promise.reject(new Error("本书另有章节批次正在提取。"))
+  }
+  const result = ingestBatch(root, options).finally(() => runningBatches.delete(root))
+  runningBatches.set(root, { selection, result })
+  return result
+}
+
+async function ingestBatch(
   projectPath: string,
   options: RunBulkChapterIngestOptions = {},
 ): Promise<BulkChapterIngestResult> {
@@ -184,6 +205,7 @@ export async function runBulkChapterIngest(
 
   let succeeded = 0
   const failures: BulkChapterIngestResult["failures"] = []
+  const warnings: string[] = []
   let plannedTotal = candidates.length
   let settled = false
 
@@ -204,10 +226,10 @@ export async function runBulkChapterIngest(
         completed: succeeded,
         total: plannedTotal,
         currentTitle: "",
-        message: `已取消章节记忆提取：已完成 ${succeeded}/${plannedTotal} 个章节。`,
+        message: [`已取消章节记忆提取：已完成 ${succeeded}/${plannedTotal} 个章节。`, ...warnings].join("\n"),
       })
     }
-    return { total: plannedTotal, succeeded, failed: failures.length, cancelled: true, failures }
+    return { total: plannedTotal, succeeded, failed: failures.length, cancelled: true, failures, ...(warnings.length ? { warnings } : {}) }
   }
 
   /** 章号：调用方给的 → 调用方给的「文件名数字」→ 正文 frontmatter → 文件名。 */
@@ -228,6 +250,16 @@ export async function runBulkChapterIngest(
     }
   }
 
+  const checkpointPath = `${root}/.qmai/novel/bulk-extraction-progress.json`
+  const selection = JSON.stringify(candidates.map(c => c.path).sort())
+  let completed: Record<string, string> = {}
+  // 全量重提时已有快照不能证明本批次已完成，按正文版本恢复断点。
+  if (mode === "all") {
+    try {
+      const saved = JSON.parse(await readFile(checkpointPath))
+      if (saved.selection === selection && saved.completed && typeof saved.completed === "object") completed = saved.completed
+    } catch { /* 首次运行没有断点。 */ }
+  }
   const pending: ResolvedChapter[] = []
   for (const chapter of candidates) {
     if (abortController.signal.aborted) return settleCancelled()
@@ -249,14 +281,20 @@ export async function runBulkChapterIngest(
       if (mode === "pending" && chapterNumber && await fileExists(chapterSnapshotJsonPath(root, chapterNumber))) {
         continue
       }
-      pending.push({ ...chapter, chapterNumber })
+      if (chapterNumber && completed[chapter.path] === buildSourceHash(parseFrontmatter(content).body)
+        && await fileExists(chapterSnapshotJsonPath(root, chapterNumber))) continue
+      const name = chapterNumber && !new RegExp(`第\\s*${chapterNumber}\\s*章`).test(chapter.name)
+        ? `第${chapterNumber}章 ${chapter.name}` : chapter.name
+      pending.push({ ...chapter, chapterNumber, name })
     } catch {
-      // 单个不可读文件不阻断其余章节。
+      pending.push(chapter)
     }
   }
 
+  pending.sort((a, b) => (a.chapterNumber ?? Infinity) - (b.chapterNumber ?? Infinity))
   plannedTotal = pending.length
   if (plannedTotal === 0) {
+    if (mode === "all" && Object.keys(completed).length) await writeFileAtomic(checkpointPath, "{}")
     settled = true
     useImportProgressStore.getState().finishTask(taskId, "done", {
       completed: 0,
@@ -274,8 +312,11 @@ export async function runBulkChapterIngest(
     message: "正在一键提取章节记忆",
   })
 
+  const history = await loadExtractionHistory(root, Math.max(0, ...pending.map(c => c.chapterNumber ?? 0))).catch(() => [])
+  const established = new Map(history.map(s => [s.chapterNumber, s]))
+  let needsRefresh = false
   for (const chapter of pending) {
-    if (abortController.signal.aborted) return settleCancelled()
+    if (abortController.signal.aborted) break
 
     useImportProgressStore.getState().updateTask(taskId, {
       completed: succeeded,
@@ -288,35 +329,51 @@ export async function runBulkChapterIngest(
     try {
       const result = await ingestChapter(root, chapter.path, undefined, abortController.signal, chapter.chapterNumber, {
         allowDraft: true,
+        deferDerivedRebuild: true,
+        establishedSnapshots: [...established.values()].filter(s => s.chapterNumber < (chapter.chapterNumber ?? 0)),
       })
       if (!result.snapshot) {
         failures.push({ name: chapter.name, reason: result.error ?? result.failReason ?? "提取失败" })
         continue
       }
+      for (const message of unverifiedQuoteMessages(result.snapshot.validationWarnings)) {
+        warnings.push(`${chapter.name}：${message}`)
+      }
+      needsRefresh = true
       try {
         await markExtractedChapterFinal(chapter.path)
-        succeeded += 1
       } catch (error) {
         const message = error instanceof Error ? error.message : "章节状态没有改成正式"
         failures.push({ name: chapter.name, reason: `记忆已提取，但 chapter_status 没有改成正式：${message}` })
+        continue
       }
+      established.set(result.snapshot.chapterNumber, result.snapshot)
+      if (mode === "all") {
+        completed[chapter.path] = buildSourceHash(parseFrontmatter(await readFile(chapter.path)).body)
+        await writeFileAtomic(checkpointPath, JSON.stringify({ selection, completed }))
+      }
+      succeeded += 1
     } catch (error) {
       failures.push({ name: chapter.name, reason: error instanceof Error ? error.message : "提取失败" })
     }
   }
 
+  if (needsRefresh || await hasPendingMemoryRefresh(root)) {
+    try { await finalizeProjectMemoryRebuild(root) }
+    catch (error) { failures.push({ name: "刷新记忆", reason: String(error) }) }
+  }
   if (abortController.signal.aborted) return settleCancelled()
+  if (mode === "all" && !failures.length) await writeFileAtomic(checkpointPath, "{}")
 
+  const result = { total: plannedTotal, succeeded, failed: failures.length, cancelled: false, failures, ...(warnings.length ? { warnings } : {}) }
   if (!settled) {
     useImportProgressStore.getState().finishTask(taskId, failures.length > 0 ? "error" : "done", {
       completed: succeeded,
       total: plannedTotal,
       currentTitle: "",
-      message: failures.length > 0
-        ? `章节记忆提取完成：成功 ${succeeded} 个，失败 ${failures.length} 个。${failures[0]?.reason ? ` 最近错误：${failures[0].reason}` : ""}`
-        : `章节记忆提取完成：成功 ${succeeded} 个章节。`,
+      message: failures.length || warnings.length ? formatBulkChapterIngestResult(result) : `章节记忆提取完成：成功 ${succeeded} 个章节。`,
     })
   }
 
-  return { total: plannedTotal, succeeded, failed: failures.length, cancelled: false, failures }
+  return result
 }

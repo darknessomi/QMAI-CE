@@ -18,6 +18,11 @@ function mergeDetails<T extends object>(previous?: Record<string, T>, next?: Rec
 }
 
 function mergeParts(previous: ChapterSnapshot, next: ChapterSnapshot): ChapterSnapshot {
+  if (previous.formatVersion === 2 && next.formatVersion === 2) {
+    const summary = [...new Set([...previous.summary.split("\n"), next.summary.trim()])].join("\n")
+    return normalizeChapterSnapshot({ ...next, summary, memories: [...previous.memories!, ...next.memories!],
+      validationWarnings: [...previous.validationWarnings ?? [], ...next.validationWarnings ?? []] })!
+  }
   const merged = { ...next }
   for (const key of lists) merged[key] = [...new Set([...previous[key], ...next[key]])]
   const aliases = new Map(Object.entries(previous.characterAliases ?? {}))
@@ -49,6 +54,7 @@ export async function extractMemoryInParts(options: {
   projectPath: string
   sourceKey: string
   requestKey: string
+  chapterMemory?: boolean
   signal?: AbortSignal
   extract: (body: string, instructions: string) => Promise<ChapterSnapshot>
 }): Promise<MemoryExtraction> {
@@ -67,7 +73,7 @@ export async function extractMemoryInParts(options: {
     }
   }
   if (!parts.length) throw new Error("正文为空，无法提取记忆")
-  const signature = hashTextHex(JSON.stringify([1, options.sourceKey, options.requestKey, budget, source]))
+  const signature = hashTextHex(JSON.stringify([options.chapterMemory ? 2 : 1, options.sourceKey, options.requestKey, budget, source]))
   const path = `${options.projectPath}/.qmai/novel/extraction-progress/${signature}.json`
   let completed = 0
   let merged: ChapterSnapshot | null = null
@@ -85,7 +91,10 @@ export async function extractMemoryInParts(options: {
   }
   for (let i = completed; i < parts.length; i++) {
     signal?.throwIfAborted()
-    const instructions = `\n\n这是原文第 ${i + 1}/${parts.length} 段。只提取本段出现的事实。summary 结合此前摘要写成截至本段的累计摘要；endingHook 只记录本段末尾。此前摘要：${merged?.summary ?? "无"}`
+    const summaryInstruction = options.chapterMemory
+      ? `summary 只写本段对续写最重要的一句话，控制在 ${Math.max(10, Math.floor(200 / parts.length))} 字以内。各段摘要将按顺序合并。`
+      : `summary 结合此前摘要写成截至本段的累计摘要。此前摘要：${merged?.summary ?? "无"}`
+    const instructions = `\n\n这是原文第 ${i + 1}/${parts.length} 段。只提取本段出现的事实。endingHook 只记录本段末尾。${summaryInstruction}`
     const next = await extract(parts[i], instructions)
     signal?.throwIfAborted()
     if (!next.summary.trim()) throw new Error(`第 ${i + 1} 段未返回摘要，请重试提取`)

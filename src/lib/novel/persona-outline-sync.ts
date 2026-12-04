@@ -18,6 +18,33 @@ function acceptName(name: string, into: string[]): void {
   into.push(trimmed)
 }
 
+// 角色栏常混有“朝方医院总务员”和“省外贸经办员蔡文彬”。职位本身不能建立人物档案。
+const OFFICE = /(?:总务员|经办员|联络员|接收军官|试飞员|监视官|官员|经理|主任|部长|总师|技师|女工|代表|记者|团长|厂长|工程师|进口商|军官|职员|团队|乘组|官兵|工作人员|负责人|服务员|士兵|秘书|警卫|保安|司机|老板|助理|学员|教官|医生|护士|新老公民)/gu
+function collectAuthoredName(raw: string, names: string[]): void {
+  for (let value of raw.replace(/（[^）]*）|\([^)]*\)/gu, "").replace(/夫妇$/u, "").split(/[、，,＋+／/]|(?<=[\p{L}·]{2})与(?=[\p{L}·]{2})/u)) {
+    value = value.trim().replace(/^\*+|\*+$/gu, "")
+    const positions = [...value.matchAll(OFFICE)]
+    const position = positions[positions.length - 1]
+    if (position) {
+      const named = value.slice(position.index! + position[0].length).trim()
+      // “船厂项目经理米勒”只有短称。留下岗位以免和同姓人物建成同一档案。
+      if (named.length !== 2 || /^[阿小老]/u.test(named)) value = named
+    }
+    if (!/^(?:[\p{L}][\p{L}·・-]{1,23}|[A-Za-z][A-Za-z’' -]{1,39})$/u.test(value) || /(?:众人|众|等人|家属|同事|父亲|母亲|团队|工作人员)$/u.test(value)) continue
+    acceptName(value, names)
+  }
+}
+
+export function chapterOutlineCharacterNames(content: string): string[] {
+  const names: string[] = []
+  collectFromCastTable(content, names)
+  for (const line of content.split(/\r?\n/u)) {
+    const view = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:视角|出场角色|参与角色|人物|角色)(?:\*\*)?\s*(?:[：:]\s*|\s+)(.+)$/u.exec(line)
+    if (view) collectAuthoredName(view[1], names)
+  }
+  return names
+}
+
 /**
  * 从章纲正文的 §13 表格里抽第一列。
  * 只认「| 角色 | ...」开头的那张表：别的表格（事件链、伏笔）第一列不是人名。
@@ -32,7 +59,7 @@ function collectFromCastTable(content: string, into: string[]): void {
     if (!inCastTable) continue
     // 分隔行 | --- | --- |
     if (cells.every((cell) => /^:?-{2,}:?$/.test(cell) || cell === "")) continue
-    acceptName(cells[0], into)
+    collectAuthoredName(cells[0], into)
   }
 }
 
@@ -47,16 +74,17 @@ function collectFromVolume(data: string | undefined, names: string[]): void {
       for (const item of (stage.who ?? "").split(/[＋+、]/)) {
         // 标准写法为「姓名（本环节作用）＋ 姓名（本环节作用）」，不把自由叙述当成人名。
         const match = item.trim().match(/^([^（）()，,。；;：:|]{1,40}?)[（(][^（）()]*[）)]$/)
-        if (match) acceptName(match[1], names)
+        if (match) collectAuthoredName(match[1], names)
+        else if (/^[\p{L}·・-]{2,8}$/u.test(item.trim())) collectAuthoredName(item, names)
       }
     }
   }
-  for (const member of volume?.cast ?? []) acceptName(member.n, names)
+  for (const member of volume?.cast ?? []) collectAuthoredName(member.n, names)
   if (!raw || typeof raw !== "object" || !("volumes" in raw) || !Array.isArray(raw.volumes)) return
   for (const legacy of raw.volumes) {
     if (!Array.isArray(legacy?.roles)) continue
     for (const role of legacy.roles) {
-      if (typeof role?.name === "string") acceptName(role.name, names)
+      if (typeof role?.name === "string") collectAuthoredName(role.name, names)
     }
   }
 }
@@ -86,7 +114,7 @@ export function collectOutlineCharacters(request: OutlineSaveRequest): Array<{ n
     return names.map((name) => ({ name, roleType: character.roleType }))
   }
   if (request.fileType === "volume-outline") collectFromVolume(request.structuredData, names)
-  if (request.fileType === "chapter-outline") collectFromCastTable(request.content, names)
+  if (request.fileType === "chapter-outline") names.push(...chapterOutlineCharacterNames(request.content))
   return names.map((name) => ({ name, roleType: "" }))
 }
 

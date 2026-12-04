@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { useChatStore } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { useActivityStore } from "@/stores/activity-store"
 import { createTempProject, readFileRaw, realFs, writeFileRaw } from "@/test-helpers/fs-temp"
-import { autoIngest, executeIngestWrites } from "./ingest"
+import { executeIngestWrites } from "./ingest"
 import { streamChat } from "./llm-client"
 
 vi.mock("@/commands/fs", () => realFs)
@@ -17,7 +16,6 @@ beforeEach(async () => {
   project = await createTempProject("ingest-writes")
   useChatStore.setState(useChatStore.getInitialState())
   useWikiStore.setState(useWikiStore.getInitialState())
-  useActivityStore.setState(useActivityStore.getInitialState())
   chat.mockReset()
 })
 afterEach(async () => {
@@ -103,48 +101,4 @@ it("模型失败时解释原因，清空流式状态并保留已有页面", asyn
     "生成知识库文件失败：fixture unavailable",
     "未写入任何文件。LLM 响应中未包含有效的文件块。",
   ])
-})
-
-it.each([
-  {
-    language: "Chinese",
-    expected: "渡口在两次潮汐之间轮流停航，管理人员会在北岸码头张贴时刻表。",
-    mismatched: "The harbor is closed at high tide, so the stewards record each departure on the shipping timetable.",
-  },
-  {
-    language: "English",
-    expected: "The harbor is closed at high tide, so the stewards record each departure on the shipping timetable.",
-    mismatched: "渡口在两次潮汐之间轮流停航，管理人员会在北岸码头张贴时刻表。",
-  },
-  {
-    language: "Arabic",
-    expected: "أُغلق المرفأ مساءً، وسجلت إدارة المدينة حركة السفن القادمة والمغادرة.",
-    mismatched: "گزارش پژوهشگر از چگونگی جابه‌جایی مسافران در گذرگاه جنوبی خبر می‌دهد.",
-  },
-] as const)("资料提取按 $language 校验概念正文，保留源材料和短条目", async ({ language, expected, mismatched }) => {
-  useWikiStore.getState().setOutputLanguage(language)
-  const source = `${project.path}/raw/sources/harbor.md`
-  await writeFileRaw(source, "港口记录")
-  const writeBlock = (name: string, content: string) => `---FILE: wiki/${name}.md---\n${content}\n---END FILE---`
-  const ignored = "concepts/invalid"
-  const kept = "concepts/valid"
-  const summary = "sources/harbor"
-  const short = "concepts/short"
-  const sourceContent = `---\ntype: source\n---\n\n${mismatched}`
-  const withExtensions = `---\ntitle: "Test fixture"\n---\n\n${expected}\n\n\`\`\`\n${mismatched.repeat(8)}\n\`\`\`\n\n$$${mismatched}$$`
-  chat.mockImplementationOnce(async (_config, _messages, callbacks) => callbacks.onToken("分析已完成"))
-    .mockImplementationOnce(async (_config, _messages, callbacks) => callbacks.onToken([
-      writeBlock(ignored, mismatched), writeBlock(kept, withExtensions), writeBlock(summary, sourceContent),
-      writeBlock(short, "UTC"),
-    ].join("\n")))
-    .mockImplementation(async (_config, _messages, callbacks) => callbacks.onDone())
-  const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
-  const paths = await autoIngest(project.path, source, config)
-  expect(paths.sort()).toEqual([kept, summary, short].map(name => `wiki/${name}.md`).sort())
-  expect(warning).toHaveBeenCalledWith(expect.stringContaining(`正文语言与目标语言 ${language} 不匹配`))
-  expect(await realFs.fileExists(`${project.path}/wiki/${ignored}.md`)).toBe(false)
-  expect(await readFileRaw(`${project.path}/wiki/${kept}.md`)).toContain(expected)
-  expect(await readFileRaw(`${project.path}/wiki/${summary}.md`)).toContain(mismatched)
-  expect(await readFileRaw(`${project.path}/wiki/${short}.md`)).toContain("UTC")
-  expect(useActivityStore.getState().items[0]?.status).toBe("done")
 })

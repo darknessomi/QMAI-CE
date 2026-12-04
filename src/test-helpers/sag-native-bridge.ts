@@ -7,7 +7,7 @@ export function nativeBridge() {
   const binary = messages.map(line => JSON.parse(line)).find(m => m.target?.name === "qmai"
     && m.profile?.test && typeof m.executable === "string")?.executable
   if (!binary) throw new Error("未找到原生测试程序")
-  const child = spawn(binary, ["commands::sag::tests::sag_dedup_bridge", "--exact", "--ignored", "--nocapture"], {
+  const child = spawn(binary, ["commands::sag::tests::sag_chat_bridge", "--exact", "--ignored", "--nocapture"], {
     stdio: ["pipe", "pipe", "inherit"],
   })
   type Reply = { value?: unknown; error?: string; calls: number }

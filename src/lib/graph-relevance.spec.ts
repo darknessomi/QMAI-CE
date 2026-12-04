@@ -95,3 +95,20 @@ test("别名冲突保留目录中第一个候选，精确匹配及直接关系�
     "Crown Gate", "Crown-Gate", "独立页",
   ])
 })
+
+test("有据关系回到该章可读正文，原文变更后旧关系失效", async () => {
+  const chapter = "/Project/wiki/chapters/协定.md"
+  const memory = "/Project/wiki/memory/chapter-snapshots.md"
+  mockedListDirectory.mockResolvedValue([chapter, memory].map(path => ({ name: path.split("/").pop()!, path, is_dir: false })))
+  const document = "## 第6章\n\n### 有据关系\n- 甲 → 合作 → 乙\n  > 甲与乙一同签字。\n\n### 结尾钩子\n无"
+  let body = "甲与乙一同签字。"
+  mockedReadBatch.mockImplementation(async paths => paths.map(path => path === memory ? document :
+    `---\ntype: chapter\nchapter_number: 6\nchapter_status: final\n---\n${body}`))
+  const graph = await buildRetrievalGraph("/Project")
+  const actor = [...graph.nodes.values()].find(n => n.title === "甲")!
+  const [related] = getRelatedNodes(actor.id, graph)
+  expect(related.node).toMatchObject({ title: "乙", path: chapter, evidence: expect.stringContaining(body) })
+  body = "协议仍在草拟中。"
+  clearGraphCache()
+  expect([...(await buildRetrievalGraph("/Project")).nodes.values()].some(n => n.title === "甲")).toBe(false)
+})

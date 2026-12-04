@@ -4,7 +4,6 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use crate::commands::file_sync;
 use crate::panic_guard::run_guarded;
 use crate::types::wiki::FileNode;
 
@@ -249,10 +248,8 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
         }
-        file_sync::mark_app_write_path(p);
         fs::write(&path, contents)
             .map_err(|e| format!("Failed to write file '{}': {}", path, e))?;
-        file_sync::mark_app_write_path(p);
         Ok(())
     })
 }
@@ -285,12 +282,10 @@ pub fn do_write_file_if_absent(path: &str, contents: &str) -> Result<bool, Strin
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
             Err(error) => return Err(format!("Failed to create file '{}': {}", path, error)),
         };
-        file_sync::mark_app_write_path(p);
         file.write_all(contents.as_bytes())
             .map_err(|e| format!("Failed to write file '{}': {}", path, e))?;
         file.sync_all()
             .map_err(|e| format!("Failed to sync file '{}': {}", path, e))?;
-        file_sync::mark_app_write_path(p);
         Ok(true)
     })
 }
@@ -358,8 +353,6 @@ where
                 .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
         ));
 
-        file_sync::mark_app_write_path(&temp);
-        file_sync::mark_app_write_path(destination);
         let write_result = (|| {
             let mut file = fs::OpenOptions::new()
                 .write(true)
@@ -377,7 +370,6 @@ where
             let _ = fs::remove_file(&temp);
         }
         write_result?;
-        file_sync::mark_app_write_path(destination);
         Ok(())
     })
 }
@@ -430,8 +422,6 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
 
         // A valid long chapter filename can already occupy the entire component budget.
         let tmp_path = p.with_file_name(format!(".qmai-{}.tmp", uuid::Uuid::new_v4()));
-        file_sync::mark_app_write_path(&tmp_path);
-        file_sync::mark_app_write_path(p);
         fs::write(&tmp_path, contents)
             .map_err(|e| format!("Failed to write temp file '{}': {}", tmp_path.display(), e))?;
 
@@ -449,7 +439,6 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
                 e
             )
         })?;
-        file_sync::mark_app_write_path(p);
         Ok(())
     })
 }
@@ -480,6 +469,7 @@ pub fn do_list_directory(
     path: &str,
     include_hidden: bool,
     max_depth: usize,
+    skip_entity_directories: bool,
 ) -> Result<Vec<FileNode>, String> {
     run_guarded("list_directory", || {
         let path = resolve_project_storage_path(path);
@@ -490,7 +480,7 @@ pub fn do_list_directory(
         if !p.is_dir() {
             return Err(format!("Path is not a directory: '{}'", path));
         }
-        let nodes = build_tree(p, 0, max_depth, include_hidden)?;
+        let nodes = build_tree(p, 0, max_depth, include_hidden, skip_entity_directories)?;
         Ok(nodes)
     })
 }
@@ -500,13 +490,16 @@ pub async fn list_directory(
     path: String,
     include_hidden: Option<bool>,
     max_depth: Option<usize>,
+    skip_entity_directories: Option<bool>,
 ) -> Result<Vec<FileNode>, String> {
     let include_hidden = include_hidden.unwrap_or(false);
     let max_depth = max_depth.unwrap_or(30).clamp(1, 30);
     let p = path.clone();
-    tauri::async_runtime::spawn_blocking(move || do_list_directory(&p, include_hidden, max_depth))
-        .await
-        .map_err(|e| format!("list_directory blocking task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        do_list_directory(&p, include_hidden, max_depth, skip_entity_directories.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("list_directory blocking task join error: {e}"))?
 }
 
 fn build_tree(
@@ -514,6 +507,7 @@ fn build_tree(
     depth: usize,
     max_depth: usize,
     include_hidden: bool,
+    skip_entity_directories: bool,
 ) -> Result<Vec<FileNode>, String> {
     if depth >= max_depth {
         return Ok(vec![]);
@@ -526,6 +520,7 @@ fn build_tree(
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
             entry_is_visible(&name, include_hidden)
+                && !(skip_entity_directories && matches!(name.as_ref(), "entities" | "concepts"))
         })
         .collect();
 
@@ -563,7 +558,7 @@ fn build_tree(
         let size = metadata.as_ref().map(std::fs::Metadata::len);
 
         let children = if is_dir {
-            let kids = build_tree(&entry_path, depth + 1, max_depth, include_hidden)?;
+            let kids = build_tree(&entry_path, depth + 1, max_depth, include_hidden, false)?;
             if kids.is_empty() {
                 None
             } else {
@@ -596,10 +591,8 @@ pub fn do_copy_file(source: &str, destination: &str) -> Result<(), String> {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create parent dirs: {}", e))?;
         }
-        file_sync::mark_app_write_path(dest);
         fs::copy(&source, &destination)
             .map_err(|e| format!("Failed to copy '{}' to '{}': {}", source, destination, e))?;
-        file_sync::mark_app_write_path(dest);
         Ok(())
     })
 }
@@ -622,7 +615,6 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
         let destination = resolve_project_storage_path(destination);
         let src = Path::new(&source);
         let dest = Path::new(&destination);
-        file_sync::mark_app_write_path(dest);
 
         if !src.is_dir() {
             return Err(format!("'{}' is not a directory", source));
@@ -657,7 +649,6 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                     fs::copy(&path, &dest_path).map_err(|e| {
                         format!("Failed to copy '{}': {}", path.display(), e)
                     })?;
-                    file_sync::mark_app_write_path(&dest_path);
                     files.push(virtualize_project_storage_path(&dest_path));
                 }
             }
@@ -687,8 +678,6 @@ pub async fn move_path_if_absent(source: String, destination: String) -> Result<
         let parent = dest.parent().and_then(Path::to_str).ok_or("缺少目标目录")?;
         let name = dest.file_name().ok_or("缺少目标名称")?;
         let dest = Path::new(&resolve_project_storage_path(parent)).join(name);
-        file_sync::mark_app_write_path(&source);
-        file_sync::mark_app_write_path(&dest);
         crate::atomic_file::move_path_if_absent(&source, &dest)
     })
     .await
@@ -699,7 +688,6 @@ pub async fn move_path_if_absent(source: String, destination: String) -> Result<
 pub async fn remove_empty_directory(path: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = resolve_project_storage_path(&path);
-        file_sync::mark_app_write_path(Path::new(&path));
         match fs::remove_dir(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
@@ -716,7 +704,6 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
     run_guarded("delete_file", || {
         let path = resolve_project_storage_path(path);
         let p = Path::new(&path);
-        file_sync::mark_app_write_path(p);
         if p.is_dir() {
             remove_path_with_retry(&path, true)
                 .map_err(|e| format!("Failed to delete directory '{}': {}", path, e))?;
@@ -724,7 +711,6 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
             remove_path_with_retry(&path, false)
                 .map_err(|e| format!("Failed to delete file '{}': {}", path, e))?;
         }
-        file_sync::mark_app_write_path(p);
         Ok(())
     })
 }
@@ -1087,7 +1073,7 @@ mod tests {
         assert!(copy_file(path("missing"), path("copy")).await.unwrap_err().contains("Failed to copy"));
         assert!(copy_directory(path("directory"), blocked.clone()).await.unwrap_err().contains("Failed to create dir"));
         assert!(create_directory(nested.clone()).await.is_err());
-        assert!(list_directory(blocked.clone(), None, None).await.is_err());
+        assert!(list_directory(blocked.clone(), None, None, None).await.is_err());
         assert!(remove_empty_directory(blocked.clone()).await.is_err());
         assert!(delete_file(path("missing")).await.is_err());
         assert!(move_path_if_absent(source.clone(), fixture.path().to_string_lossy().into_owned()).await.is_err());
@@ -1310,7 +1296,7 @@ mod tests {
         assert!(error.contains("Failed to copy") && error.contains("记录.md"));
         assert_eq!(fs::read_to_string(input.join("记录.md")).unwrap(), "原作者记录");
         assert_eq!(fs::read_to_string(output.join("记录.md/保留")).unwrap(), "目标仍有文件");
-        let entries = list_directory(temp.path().to_string_lossy().into_owned(), None, None).await.unwrap();
+        let entries = list_directory(temp.path().to_string_lossy().into_owned(), None, None, None).await.unwrap();
         assert_eq!(entries[0].name, "QM");
         assert!(entries[0].path.ends_with("/wiki"));
         let nodes = entries[0].children.as_ref().unwrap();
@@ -1374,7 +1360,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("chapter.md"), b"chapter body").unwrap();
 
-        let nodes = build_tree(&root, 0, 2, false).unwrap();
+        let nodes = build_tree(&root, 0, 2, false, false).unwrap();
         let chapter = nodes.iter().find(|node| node.name == "chapter.md").unwrap();
 
         assert_eq!(chapter.size, Some(12));
@@ -1816,6 +1802,19 @@ mod tests {
         assert!(!file_exists(backup).await.unwrap());
     }
 
+    #[test]
+    fn writing_tree_skips_only_the_legacy_top_level_directories() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["entities", "concepts", "outlines/entities"] {
+            fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let writing = build_tree(root.path(), 0, 30, false, true).unwrap();
+        assert_eq!(writing.len(), 1);
+        assert_eq!(writing[0].name, "outlines");
+        assert_eq!(writing[0].children.as_ref().unwrap()[0].name, "entities");
+        assert_eq!(build_tree(root.path(), 0, 30, false, false).unwrap().len(), 3);
+    }
+
     #[tokio::test]
     async fn directory_commands_report_hidden_entries_and_respect_depth() {
         let root = tempfile::tempdir().unwrap();
@@ -1825,11 +1824,11 @@ mod tests {
         fs::write(source.join(".hidden"), "标记").unwrap();
         let path = source.to_str().unwrap().to_owned();
 
-        let shallow = list_directory(path.clone(), None, Some(1)).await.unwrap();
+        let shallow = list_directory(path.clone(), None, Some(1), None).await.unwrap();
         assert_eq!(shallow.len(), 1);
         assert_eq!(shallow[0].name, "nested");
         assert!(shallow[0].children.is_none());
-        let full = list_directory(path.clone(), Some(true), None).await.unwrap();
+        let full = list_directory(path.clone(), Some(true), None, None).await.unwrap();
         assert_eq!(full[0].children.as_ref().unwrap()[0].name, "leaf.txt");
         assert_eq!(full[1].name, ".hidden");
 

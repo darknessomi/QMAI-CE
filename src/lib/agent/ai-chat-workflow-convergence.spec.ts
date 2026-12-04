@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/commands/fs", () => ({
+  readFile: vi.fn(async () => "# 作者小传"),
   listDirectory: vi.fn(async () => []),
 }))
 
@@ -212,10 +213,10 @@ describe("AI chat workflow convergence", () => {
     expect(result.localEntityHint).toBeUndefined()
   })
 
-  it("a local entity filename hit is a context hint and does not turn web search off", async () => {
+  it("an author bio filename hit is a context hint and does not turn web search off", async () => {
     vi.mocked(listDirectory).mockImplementation(async (path: string) => {
-      if (path.endsWith("wiki/entities")) {
-        return [{ name: "黄蓉.md", path: "/project/wiki/entities/黄蓉.md", is_dir: false }]
+      if (path.endsWith("wiki/outlines/人物小传")) {
+        return [{ name: "黄蓉.md", path: "/project/wiki/outlines/人物小传/黄蓉.md", is_dir: false }]
       }
       return []
     })

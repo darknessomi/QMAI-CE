@@ -41,6 +41,9 @@ type IngestChapterDependency = (
   projectPath: string,
   chapterPath: string,
   reviewModel?: string,
+  signal?: AbortSignal,
+  number?: number,
+  options?: { deferDerivedRebuild: boolean },
 ) => Promise<{ snapshot: unknown | null; failReason?: string; error?: string }>
 
 function yamlEscape(value: string): string {
@@ -321,6 +324,7 @@ export async function runImportedChapterMemoryExtraction({
   signal,
   reviewModel,
   ingestChapter,
+  finalize,
   onProgress,
 }: {
   projectPath: string
@@ -328,19 +332,19 @@ export async function runImportedChapterMemoryExtraction({
   signal?: AbortSignal
   reviewModel?: string
   ingestChapter: IngestChapterDependency
+  finalize?: (projectPath: string) => Promise<void>
   onProgress?: (progress: ImportedChapterMemoryProgress) => void
 }): Promise<ImportedChapterMemoryResult> {
   const errors: string[] = []
   let completed = 0
   let failed = 0
 
-  for (const chapterPath of chapterPaths) {
-    if (signal?.aborted) {
-      return { completed, failed, cancelled: true, errors }
-    }
+  const ordered = [...chapterPaths].sort((a, b) => (extractImportedChapterNumber(getFileName(a)) ?? Infinity) - (extractImportedChapterNumber(getFileName(b)) ?? Infinity))
+  for (const chapterPath of ordered) {
+    if (signal?.aborted) break
     onProgress?.({ completed, total: chapterPaths.length, currentPath: chapterPath })
     try {
-      const result = await ingestChapter(projectPath, chapterPath, reviewModel)
+      const result = await ingestChapter(projectPath, chapterPath, reviewModel, signal, undefined, { deferDerivedRebuild: Boolean(finalize) })
       if (result.snapshot) {
         completed += 1
       } else {
@@ -353,5 +357,9 @@ export async function runImportedChapterMemoryExtraction({
     }
   }
 
+  if (completed && finalize) {
+    try { await finalize(projectPath) }
+    catch (error) { failed++; errors.push(`刷新记忆失败：${String(error)}`) }
+  }
   return { completed, failed, cancelled: Boolean(signal?.aborted), errors }
 }

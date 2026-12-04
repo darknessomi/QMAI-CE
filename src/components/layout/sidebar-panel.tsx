@@ -363,13 +363,14 @@ export function SidebarPanel({ onUiTestCloseDirectory, onUiTestRegisterCancel }:
     activeImportTaskIdRef.current = taskId
 
     try {
-      const { ingestChapter } = await import("@/lib/novel/chapter-ingest")
+      const { ingestChapter, finalizeProjectMemoryRebuild } = await import("@/lib/novel/chapter-ingest")
       const result = await runImportedChapterMemoryExtraction({
         projectPath,
         chapterPaths: importedChapters.map((chapter) => chapter.path),
         signal: abortController.signal,
         reviewModel: undefined,
         ingestChapter,
+        finalize: finalizeProjectMemoryRebuild,
         onProgress: (progress) => {
           useImportProgressStore.getState().updateTask(taskId, {
             completed: progress.completed,

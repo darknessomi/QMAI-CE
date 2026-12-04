@@ -1,4 +1,8 @@
 import { mapWikiMarkdown } from "./wiki-markdown-batches"
+import { parseFrontmatter } from "./frontmatter"
+import { isGeneratedProjection } from "./novel/persona-projection"
+import { isAiExcluded } from "./novel/ai-exclude"
+import { parseChapterMeta } from "./novel/chapter-meta"
 import { listDirectory } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
@@ -19,6 +23,7 @@ interface RetrievalNode {
   readonly title: string
   readonly type: string
   readonly path: string
+  readonly evidence?: string
   readonly sources: readonly string[]
   readonly outLinks: ReadonlySet<string>
   readonly inLinks: ReadonlySet<string>
@@ -218,15 +223,16 @@ function getNodeDegree(node: RetrievalNode): number {
 export async function buildRetrievalGraph(
   projectPath: string,
   dataVersion: number = 0,
+  writing = false,
 ): Promise<RetrievalGraph> {
   const normalizedProjectPath = normalizePath(projectPath)
-  const cacheKey = `${normalizedProjectPath}:${dataVersion}`
+  const cacheKey = `${normalizedProjectPath}:${dataVersion}:${writing}`
   const cached = graphCache.get(cacheKey)
   if (cached) {
     return cached
   }
 
-  const graphPromise = buildRetrievalGraphForProject(normalizedProjectPath, dataVersion).catch((error) => {
+  const graphPromise = buildRetrievalGraphForProject(normalizedProjectPath, dataVersion, writing).catch((error) => {
     graphCache.delete(cacheKey)
     throw error
   })
@@ -237,19 +243,30 @@ export async function buildRetrievalGraph(
 async function buildRetrievalGraphForProject(
   projectPath: string,
   dataVersion: number,
+  writing: boolean,
 ): Promise<RetrievalGraph> {
   const wikiRoot = `${projectPath}/wiki`
   let tree: FileNode[]
   try {
-    tree = await listDirectory(wikiRoot)
+    tree = writing ? await listDirectory(wikiRoot, { skipEntityDirectories: true }) : await listDirectory(wikiRoot)
   } catch {
     return { nodes: new Map(), dataVersion }
   }
 
-  const mdFiles = flattenMdFiles(tree)
+  const mdFiles = flattenMdFiles(tree).filter(file => !writing || !/\/(?:wiki|QM)\/(?:entities|concepts)\//i.test(normalizePath(file.path)))
 
   // First pass: read all files and build raw node data
+  let memoryDocument = ""
+  const chapters = new Map<number, { path: string; body: string }>()
   const rawNodes = await mapWikiMarkdown(mdFiles, (file, content) => {
+    const path = normalizePath(file.path)
+    if (writing && isGeneratedProjection(content)) return null
+    if (path === `${wikiRoot}/memory/chapter-snapshots.md`) memoryDocument = content
+    if (path.startsWith(`${wikiRoot}/chapters/`)) {
+      const { frontmatter, body } = parseFrontmatter(content)
+      const chapter = frontmatter && parseChapterMeta(frontmatter)
+      if (chapter?.status === "final" && !isAiExcluded(frontmatter)) chapters.set(chapter.chapterNumber, { path, body: body.replace(/\s+/gu, " ") })
+    }
     const id = fileNameToId(file.name)
     const fm = extractFrontmatter(content)
     if (fm.isHistorical) {
@@ -316,6 +333,25 @@ async function buildRetrievalGraphForProject(
     })
   }
 
+  // 每条关系只连到同章的证据。正文失配、排除读取或草稿立即失效。
+  const sections = memoryDocument.split(/^## 第(\d+)章[ \t]*$/m)
+  for (let i = 1; i < sections.length; i += 2) {
+    const number = Number(sections[i])
+    const chapter = chapters.get(number)
+    if (!chapter) continue
+    const relations = sections[i + 1].split("### 有据关系\n")[1]?.split(/^### /m)[0] ?? ""
+    for (const row of relations.matchAll(/^- (.+?) → (.+?) → (.+)\n  > (.+)$/gm)) {
+      const [, subject, relation, target, quote] = row
+      if (!chapter.body.includes(quote)) continue
+      const key = `memory:${number}:${row.index}:`
+      const sourceId = key + subject, targetId = key + target
+      if (sourceId === targetId) continue
+      const evidence = `第${number}章　${subject} → ${relation} → ${target}。原文：${quote}`
+      const common = { type: "entity", path: chapter.path, sources: [key], evidence }
+      nodes.set(sourceId, { ...common, id: sourceId, title: subject, outLinks: new Set([targetId]), inLinks: new Set(), relationEdges: [{ target: targetId, relation: relationNameToType(relation) || relation }] })
+      nodes.set(targetId, { ...common, id: targetId, title: target, outLinks: new Set(), inLinks: new Set([sourceId]), relationEdges: [] })
+    }
+  }
   const graph: RetrievalGraph = { nodes, dataVersion }
   return graph
 }
@@ -326,6 +362,7 @@ export function calculateRelevance(
   graph: RetrievalGraph,
 ): number {
   if (nodeA.id === nodeB.id) return 0
+  if ((nodeA.evidence || nodeB.evidence) && !nodeA.outLinks.has(nodeB.id) && !nodeB.outLinks.has(nodeA.id)) return 0
 
   // Signal 1: Direct links (weight 3.0)
   const forwardLinks = nodeA.outLinks.has(nodeB.id) ? 1 : 0

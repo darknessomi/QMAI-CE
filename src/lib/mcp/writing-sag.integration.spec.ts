@@ -122,7 +122,7 @@ describe("MCP 写作实际组包与模型输入", () => {
     expect(searchCalls()).toHaveLength(1)
   })
 
-  it("普通写作将实体和概念送入 SAG2，相关引文进入最终提示词，大纲单独读取", async () => {
+  it("实体尚在磁盘时，写作只将正文送入 SAG 并引用正文", async () => {
     setupModel(false)
     const entity = book.path + "/wiki/entities/守卫.md"
     const concept = book.path + "/wiki/concepts/凭证.md"
@@ -134,14 +134,15 @@ describe("MCP 写作实际组包与模型输入", () => {
     await writeViaMcp()
     expect(searchCalls()).toHaveLength(1)
     const files = (searchCalls()[0]![1] as { files: string[] }).files
-    expect(files).toEqual(expect.arrayContaining([chapter, entity, concept]))
+    expect(files).toEqual([chapter])
     expect(files).not.toContain(outline)
     const prompt = JSON.stringify(run.mock.calls[0]![2])
-    expect(prompt).toContain("守卫负责渡口交接。")
-    expect(prompt).toContain("凭证上盖有蓝色印章。")
+    expect(prompt).toContain(quote)
+    expect(prompt).not.toContain("守卫负责渡口交接。")
+    expect(prompt).not.toContain("凭证上盖有蓝色印章。")
   })
 
-  it.each([true, false])("回写旧章时三个辅助设定入口均遵守来源章和页版本，JEV=%s", async (jev) => {
+  it.each([true, false])("旧章各资料栏一律跳过实体和概念，即使旧索引带有来源，JEV=%s", async (jev) => {
     setupModel(false)
     if (!jev) useWikiStore.setState({ jevConfig: null })
     const entity = book.path + "/wiki/entities/船夫.md"
@@ -156,7 +157,7 @@ describe("MCP 写作实际组包与模型输入", () => {
     await writeFileRaw(changed, oldText)
     vi.mocked(invoke).mockImplementation(async (name, raw) => {
       if (name === "sag_scope_fingerprint") {
-        expect((raw as { files: string[] }).files).toEqual(expect.arrayContaining([chapter, entity, changed, mixed]))
+        expect((raw as { files: string[] }).files).toEqual([chapter])
         await writeFileRaw(changed, oldText + "\n校验后才补上的结局。")
         const hash = (text: string) => createHash("sha256").update(text).digest("hex")
         return { fingerprint: "chapter-five", chapters: [{ chapterNumber: 1, path: chapter }], pages: { [entity]: hash(original), [changed]: hash(oldText) } }
@@ -165,11 +166,11 @@ describe("MCP 写作实际组包与模型输入", () => {
       return null
     })
     const pack = await buildContextPack(book.path, userRequest, 5, { categories: ["settings", "plot_tools"] })
-    for (const reference of [pack.relatedSettings, pack.canonRules, pack.writingStyle]) {
-      expect(reference).toContain("只有船夫认识旧船票")
-    }
+    expect(pack.relatedSettings).not.toContain("只有船夫认识旧船票")
+    expect(pack.canonRules).toBe("")
+    expect(pack.writingStyle).toBe("")
     const prompt = contextPackToPrompt(pack, 20_000)
-    expect(prompt).toContain("只有船夫认识旧船票")
+    expect(prompt).not.toContain("只有船夫认识旧船票")
     expect(prompt).not.toContain("第九章秘密印章")
     expect(prompt).not.toContain("校验后才补上的结局")
     if (jev) expect(prompt).toContain(quote)

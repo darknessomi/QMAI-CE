@@ -5,7 +5,7 @@ import { buildMemoryProjection } from "./memory-rebuild"
  * 将原有的数据获取函数重构为数据源对象
  */
 
-import { readFile } from "@/commands/fs"
+import { listDirectory, readFile } from "@/commands/fs"
 import { searchWiki } from "@/lib/search"
 import { eligibleChapterNumber } from "@/lib/sag-search"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -15,7 +15,8 @@ import { eligibleLocalSource, isEntityOrConceptPath } from "./search-adapter"
 import { hasReadableHistory, listAiExcludedChapterNumbers, readVisibleChapter } from "./ai-exclude-chapters"
 import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "./chapter-ingest"
 import { loadRevisionFeedbackForContext, createEmptyRevisionFeedback } from "./revision-feedback"
-import { loadCognitionState } from "./character-cognition"
+import { emptyCognitionState, loadCognitionState, mergeCognitionFromSnapshot } from "./character-cognition"
+import { loadExtractionHistory } from "./extract-established-context"
 import { relevantCognitionContext } from "./cognition-context"
 import { buildWritingStyleContext } from "./writing-style-store"
 import { buildSectionBriefing } from "./section-briefing"
@@ -244,7 +245,7 @@ const fallbackRecentSummariesDataSource: DataSource<string[]> = {
       const results = context.chapterScope
         ? [...context.chapterScope.chapters].sort(([a], [b]) => b - a).map(([, path]) => ({ path }))
         : await searchWiki(context.projectPath, "type:chapter", {
-          localOnly: true, acceptFile: (path, text) => eligibleChapterNumber(path, text, cutoff) !== null,
+          localOnly: true, skipEntityDirectories: true, acceptPath: path => /\/(?:wiki|QM)\/chapters\//.test(path), acceptFile: (path, text) => eligibleChapterNumber(path, text, cutoff) !== null,
         })
       for (const r of results.slice(0, context.config.recentSummaryWindow)) {
         try {
@@ -336,7 +337,8 @@ const fallbackTimelineDataSource: DataSource<string> = {
 function referenceSearchOptions(context: ContextLoadContext) {
   return {
     localOnly: true,
-    acceptPath: (path: string) => !/\/(?:chapters|outlines|memory)\//i.test(path),
+    skipEntityDirectories: true,
+    acceptPath: (path: string) => !isEntityOrConceptPath(path) && !/\/(?:chapters|outlines|memory)\//i.test(path),
     acceptFile: (path: string, content: string) => {
       if (isAiExcludedContent(content)) return false
       const fields = parseFrontmatter(content).frontmatter
@@ -379,8 +381,10 @@ const canonRulesDataSource: DataSource<string> = {
     try {
       const canon = await readFile(`${context.projectPath}/wiki/canon.md`).catch(() => "")
       if (canon) return isAiExcludedContent(canon) ? "" : canon.slice(0, 2000)
-      const [page] = await referencePages(context, "canon 正史 rule 规则", 1)
-      return page?.slice(0, 2000) ?? ""
+      const dir = `${context.projectPath}/wiki/outlines/设定`
+      const rules = (await listDirectory(dir)).filter(node => !node.is_dir && /(?:系统规则|世界规则|正史规则|叙述硬约束)\.md$/u.test(node.name))
+      const contents = await Promise.all(rules.map(node => readFile(node.path).catch(() => "")))
+      return contents.filter(content => content && !isAiExcludedContent(content)).join("\n").slice(0, 2000)
     } catch {}
     return ""
   },
@@ -430,11 +434,6 @@ const writingStyleDataSource: DataSource<string> = {
       }
     } catch {}
 
-    // 优先级3: 从 wiki 搜索风格相关页面
-    try {
-      const [page] = await referencePages(context, "style 风格 writing 写作", 1)
-      return page?.slice(0, 1000) ?? ""
-    } catch {}
     return ""
   },
 }
@@ -492,15 +491,30 @@ const revisionFeedbackDataSource: DataSource<any> = {
 /**
  * 认知状态数据源
  */
+const historyByRequest = new WeakMap<ContextLoadContext, Promise<ChapterSnapshot[]>>()
+function historyForWriting(context: ContextLoadContext): Promise<ChapterSnapshot[]> {
+  let pending = historyByRequest.get(context)
+  if (!pending) {
+    pending = context.chapterNumber
+      ? loadExtractionHistory(context.projectPath, context.chapterNumber, context.chapterScope?.chapters).catch(() => [])
+      : Promise.resolve([])
+    historyByRequest.set(context, pending)
+  }
+  return pending
+}
+
 const cognitionTextDataSource: DataSource<string> = {
   name: "cognitionText",
   priority: 16,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const state = await loadCognitionState(context.projectPath)
+      let state = await loadCognitionState(context.projectPath)
+      if (context.chapterNumber && (!state || state.lastUpdatedChapter >= context.chapterNumber
+        || (context.chapterScope && !hasReadableHistory(state.lastUpdatedChapter, context.chapterScope.chapters)))) {
+        const history = await historyForWriting(context)
+        state = history.sort((a, b) => a.chapterNumber - b.chapterNumber).reduce(mergeCognitionFromSnapshot, emptyCognitionState())
+      }
       if (!state) return ""
-      if (context.chapterNumber && state.lastUpdatedChapter >= context.chapterNumber) return ""
-      if (context.chapterScope && !hasReadableHistory(state.lastUpdatedChapter, context.chapterScope.chapters)) return ""
       const outline = context.chapterNumber ? await readChapterOutlineContent(context.projectPath, context.chapterNumber) : ""
       return relevantCognitionContext(state, [context.task, outline].filter(Boolean).join("\n"))
     } catch {}
@@ -523,6 +537,7 @@ const sectionBriefingDataSource: DataSource<Awaited<ReturnType<typeof buildSecti
       chapterOutlineContent,
       context.task,
       context.chapterScope?.chapters,
+      await historyForWriting(context),
     )
     return briefing.text || briefing.characterBriefs.length ? briefing : ""
   },

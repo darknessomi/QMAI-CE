@@ -14,7 +14,7 @@ export function registerOpenDocument(guard: OpenDocumentGuard | null): void {
   current = guard
 }
 
-export function getOpenDocumentGuard(path: string): OpenDocumentGuard | null {
-  if (!current) return null
+export function getOpenDocumentGuard(path?: string): OpenDocumentGuard | null {
+  if (!current || path === undefined) return current
   return normalizePath(current.path) === normalizePath(path) ? current : null
 }

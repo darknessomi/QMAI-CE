@@ -1,5 +1,6 @@
 import type { ChapterSnapshot } from "./chapter-ingest"
 import {
+  chapterMemoryGraph,
   canonicalizeGraphNodeId,
   canonicalizeSnapshotCharacters,
   detectNodeType,
@@ -109,14 +110,14 @@ export function buildChapterIngestOutput(snapshot: ChapterSnapshot, options: Cha
     endingHook: normalizedSnapshot.endingHook,
     outlineNodeIds: options.outlineNodeIds ?? [],
     canonStatus: "confirmed",
-    sourceQuotes: options.sourceQuotes ?? [],
+    sourceQuotes: options.sourceQuotes ?? [...new Set(snapshot.memories?.map((memory) => memory.quote) ?? [])],
     createdAt: now,
     updatedAt: now,
   }
 
   return {
     snapshotWikiFields,
-    wikiUpdatePatch: buildWikiUpdatePatch(normalizedSnapshot, snapshotWikiFields, source),
+    wikiUpdatePatch: snapshot.formatVersion === 2 ? { sharedWiki: true, entries: [] } : buildWikiUpdatePatch(normalizedSnapshot, snapshotWikiFields, source),
     graphDerivation: buildGraphDerivation(normalizedSnapshot, source),
   }
 }
@@ -210,6 +211,13 @@ function buildWikiUpdatePatch(snapshot: ChapterSnapshot, chapterFields: ChapterW
 }
 
 function buildGraphDerivation(snapshot: ChapterSnapshot, source: IngestSourceRef): GraphDerivationCandidates {
+  if (snapshot.formatVersion === 2) {
+    const { nodes, edges } = chapterMemoryGraph(snapshot)
+    return {
+      nodes: nodes.map(({ evidence, ...node }) => ({ ...node, source: sourceRef(snapshot, evidence) })),
+      edges: edges.map(({ evidence, ...edge }) => ({ ...edge, sourceRef: sourceRef(snapshot, evidence) })),
+    }
+  }
   const parsedNodes = snapshot.graphNodes.map((raw) => {
     const id = canonicalizeGraphNodeId(snapshot, raw)
     const index = id.indexOf(":")
@@ -223,8 +231,8 @@ function buildGraphDerivation(snapshot: ChapterSnapshot, source: IngestSourceRef
 
 function sourceRef(snapshot: ChapterSnapshot, evidence?: string): IngestSourceRef {
   return evidence?.trim()
-    ? { chapterNumber: snapshot.chapterNumber, snapshotId: snapshot.chapterId, evidence }
-    : { chapterNumber: snapshot.chapterNumber, snapshotId: snapshot.chapterId }
+    ? { chapterNumber: snapshot.chapterNumber, snapshotId: snapshot.formatVersion === 2 ? snapshot.snapshotId ?? snapshot.chapterId : snapshot.chapterId, evidence }
+    : { chapterNumber: snapshot.chapterNumber, snapshotId: snapshot.formatVersion === 2 ? snapshot.snapshotId ?? snapshot.chapterId : snapshot.chapterId }
 }
 
 function entry(entryId: string, entryType: WikiEntryType, title: string, fields: Record<string, unknown>, source: IngestSourceRef): WikiUpdateEntry {

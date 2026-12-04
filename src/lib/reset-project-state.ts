@@ -8,7 +8,6 @@
  * cleanup.
  */
 
-import { pauseQueue as pauseIngestQueue } from "@/lib/ingest-queue"
 import { useActivityStore } from "@/stores/activity-store"
 import { useChatStore } from "@/stores/chat-store"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
@@ -62,41 +61,10 @@ export async function resetProjectState(): Promise<void> {
     /* ignore quota / unavailable storage */
   }
 
-  const [dedupQueueMod, foreshadowingCleanupQueueMod, graphMod, fileSyncMod, scheduledImportMod] =
-    await Promise.allSettled([
-      import("@/lib/dedup-queue"),
-      import("@/lib/foreshadowing-cleanup-queue"),
-      import("@/lib/graph-relevance"),
-      import("@/lib/project-file-sync"),
-      import("@/lib/scheduled-import"),
-    ])
-
-  if (scheduledImportMod.status === "fulfilled") {
-    try {
-      scheduledImportMod.value.stopScheduledImport()
-    } catch (err) {
-      console.warn("[Reset Project State] stopScheduledImport failed:", err)
-    }
-  } else {
-    console.warn("[Reset Project State] Failed to load scheduled-import:", scheduledImportMod.reason)
-  }
-
-  try {
-    // Flush active ingest work to disk before the next project restores its own queue.
-    await pauseIngestQueue()
-  } catch (err) {
-    console.warn("[Reset Project State] pauseQueue failed:", err)
-  }
-
-  if (dedupQueueMod.status === "fulfilled") {
-    try {
-      await dedupQueueMod.value.pauseQueue()
-    } catch (err) {
-      console.warn("[Reset Project State] dedup pauseQueue failed:", err)
-    }
-  } else {
-    console.warn("[Reset Project State] Failed to load dedup-queue:", dedupQueueMod.reason)
-  }
+  const [foreshadowingCleanupQueueMod, graphMod] = await Promise.allSettled([
+    import("@/lib/foreshadowing-cleanup-queue"),
+    import("@/lib/graph-relevance"),
+  ])
 
   if (foreshadowingCleanupQueueMod.status === "fulfilled") {
     try {
@@ -119,15 +87,5 @@ export async function resetProjectState(): Promise<void> {
     }
   } else {
     console.warn("[Reset Project State] Failed to load graph-relevance:", graphMod.reason)
-  }
-
-  if (fileSyncMod.status === "fulfilled") {
-    try {
-      await fileSyncMod.value.stopProjectFileSync()
-    } catch (err) {
-      console.warn("[Reset Project State] stopProjectFileSync failed:", err)
-    }
-  } else {
-    console.warn("[Reset Project State] Failed to load project-file-sync:", fileSyncMod.reason)
   }
 }

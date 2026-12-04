@@ -65,6 +65,15 @@ function changeTextArea(label: string, value: string) {
   input!.dispatchEvent(new Event("input", { bubbles: true }))
 }
 
+it("查看章节快照时可直接看到未核验的记忆数量", async () => {
+  const message = "已跳过 2 条无法核验原文的记忆。"
+  await writeFileRaw(`${project.path}/.qmai/novel/snapshots/004.snapshot.json`, JSON.stringify({
+    ...snapshot, formatVersion: 2, memories: [], validationWarnings: [{ type: "unverified_quote", message }],
+  }))
+  await act(async () => root.render(<SnapshotViewer projectPath={project.path} chapterNumber={4} onClose={vi.fn()} />))
+  await waitForText(message)
+})
+
 it("编辑快照时可取消，保存后同步记忆并可从历史版本恢复", async () => {
   await writeFileRaw(`${project.path}/.qmai/novel/snapshots/004.snapshot.json`, JSON.stringify(snapshot))
   await act(async () => root.render(<SnapshotViewer projectPath={project.path} chapterNumber={4} onClose={vi.fn()} />))

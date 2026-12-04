@@ -155,7 +155,6 @@ pub fn run() {
             app.manage(commands::antigravity_cli::AntigravityCliState::default());
             app.manage(commands::claude_cli::ClaudeCliState::default());
             app.manage(commands::codex_cli::CodexAppServerState::default());
-            app.manage(commands::file_sync::FileSyncState::default());
             app.manage(commands::writing_wake_lock::WritingWakeLockManager::default());
             app.manage(mcp::McpState::default());
             app.manage(plugins::PluginsState::default());
@@ -250,12 +249,9 @@ pub fn run() {
             commands::acp_session::grok_cli_models,
             commands::acp_proxy::grok_agent_proxy_ensure,
             commands::acp_proxy::grok_agent_cancel,
-            commands::file_sync::start_project_file_watcher,
-            commands::file_sync::stop_project_file_watcher,
-            commands::file_sync::rescan_project_files,
-            commands::file_sync::get_file_change_queue,
-            commands::file_sync::retry_file_change_task,
-            commands::file_sync::ignore_file_change_task,
+            commands::entity_archive::entity_directory_status,
+            commands::entity_archive::archive_entity_directory,
+            commands::entity_archive::restore_entity_directory,
             commands::backup::export_backup,
             commands::backup::import_backup,
             commands::backup::read_backup_manifest,

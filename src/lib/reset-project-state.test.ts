@@ -3,26 +3,16 @@ import { resetProjectState } from "./reset-project-state"
 import { useChatStore } from "@/stores/chat-store"
 import { useReviewStore } from "@/stores/review-store"
 import { useActivityStore } from "@/stores/activity-store"
-import { getQueue, pauseQueue } from "./ingest-queue"
+import { pauseForeshadowingCleanupQueue } from "./foreshadowing-cleanup-queue"
 
-// Dynamic-import mocks: resetProjectState uses `import("@/lib/ingest-queue")`
-// and `import("@/lib/graph-relevance")` at runtime. vi.mock hoists these
-// so the promise resolves to our stub immediately.
-vi.mock("./ingest-queue", async () => {
-  const actual = await vi.importActual<typeof import("./ingest-queue")>("./ingest-queue")
-  return {
-    ...actual,
-    pauseQueue: vi.fn(async () => {}),
-  }
-})
-
+vi.mock("./foreshadowing-cleanup-queue", () => ({ pauseForeshadowingCleanupQueue: vi.fn() }))
 vi.mock("./graph-relevance", () => ({
   clearGraphCache: vi.fn(),
 }))
 
 import { clearGraphCache } from "./graph-relevance"
 
-const mockPauseQueue = vi.mocked(pauseQueue)
+const mockPauseQueue = vi.mocked(pauseForeshadowingCleanupQueue)
 const mockClearGraphCache = vi.mocked(clearGraphCache)
 
 beforeEach(() => {
@@ -143,6 +133,3 @@ describe("resetProjectState — leaves unrelated store keys alone", () => {
     expect(useChatStore.getState().maxHistoryMessages).toBe(42)
   })
 })
-
-// Silence the "unused import" warning on getQueue (kept for potential future tests).
-void getQueue

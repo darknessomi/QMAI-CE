@@ -82,7 +82,6 @@ impl Source {
 pub(super) struct Store {
     db: Connection,
     sources: HashMap<String, Source>,
-    writing: WritingScope,
     pub corpus: Corpus,
     documents: usize,
     average_tokens: f64,
@@ -299,9 +298,9 @@ fn document_paths(
         ensure!(
             matches!(
                 parts.next().and_then(|v| v.as_os_str().to_str()),
-                Some("chapters" | "entities" | "concepts")
+                Some("chapters")
             ),
-            "写作检索仅支持正文、实体和概念目录"
+            "写作检索仅支持章节正文目录"
         );
     }
     ensure!(text::is_markdown(&path), "检索仅支持 Markdown 资料");
@@ -317,165 +316,32 @@ fn document_paths(
     Ok((lexical, path))
 }
 
-// Collect readable chapters first, regardless of the order supplied by the WebView.
-fn ordered_files(
+// A stale frontend may still submit entity paths. They cannot contribute text, names or ranks.
+fn requested_files(
     project: &str,
     root: &Path,
-    mut files: Vec<String>,
+    files: Vec<String>,
     chapter: Option<u64>,
-) -> Vec<String> {
-    if chapter.is_some() {
-        files.sort_by_key(|input| {
-            let path = Path::new(input);
-            let relative = path
-                .strip_prefix(project)
-                .or_else(|_| path.strip_prefix(root))
-                .ok();
-            !relative
-                .is_some_and(|p| p.starts_with("QM/chapters") || p.starts_with("wiki/chapters"))
-        });
-    }
-    files
-}
-
-struct ChapterLinks {
-    names: Vec<String>,
-    chapters: Vec<u64>,
-}
-
-#[derive(Default)]
-struct WritingScope {
-    chapters: HashMap<u64, String>,
-    page_sources: HashMap<String, Vec<u64>>,
-    linked_pages: BTreeMap<String, ChapterLinks>,
-}
-
-impl WritingScope {
-    fn body<'a>(
-        &mut self,
-        source: &'a str,
-        bound: Option<u64>,
-        title: &str,
-        relative: &Path,
-        input: &str,
-    ) -> Option<(&'a str, usize, Option<ChapterSource>)> {
-        if bound.is_none()
-            || relative.starts_with("QM/chapters")
-            || relative.starts_with("wiki/chapters")
-        {
-            let result = body(source, bound, title)?;
-            if let Some(ChapterSource::Final(n)) = result.2 {
-                self.chapters.insert(n, input.to_owned());
-            }
-            return Some(result);
-        }
-        if relative
-            .components()
-            .any(|part| part.as_os_str() == "history")
-        {
-            return None;
-        }
-        let result = body_if(source, None, title, |fields| {
-            match &fields["is_historical"] {
-                Value::Null | Value::Bool(false) => {}
-                Value::String(s) if s.eq_ignore_ascii_case("false") => {}
-                _ => return false,
-            }
-            let (mut numbers, complete) = page_chapters(fields);
-            let all_readable = complete && numbers.iter().all(|n| self.chapters.contains_key(n));
-            numbers.retain(|n| self.chapters.contains_key(n));
-            if numbers.is_empty() {
-                return false;
-            }
-            if all_readable {
-                self.page_sources.insert(input.to_owned(), numbers);
-            } else {
-                // Only the lookup keys and chapter links are used from a mixed page.
-                let mut names = vec![title.to_lowercase()];
-                if let Some(name) = fields["title"].as_str() {
-                    names.push(name.to_lowercase());
-                }
-                if let Some(aliases) = fields["aliases"].as_sequence() {
-                    names.extend(
-                        aliases
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_lowercase),
-                    );
-                }
-                names.retain(|name| !name.trim().is_empty());
-                names.sort();
-                names.dedup();
-                self.linked_pages.insert(
-                    input.to_owned(),
-                    ChapterLinks {
-                        names,
-                        chapters: numbers,
-                    },
-                );
-            }
-            true
-        })?;
-        (self.page_sources.contains_key(input) || self.linked_pages.contains_key(input))
-            .then_some(result)
-    }
-}
-
-// Keep valid chapter links even if the latest revision came from an outline or
-// another entry in the merged source list cannot be used.
-fn page_chapters(fields: &Value) -> (Vec<u64>, bool) {
-    let snapshot_chapter = fields["snapshot_id"].as_str().and_then(|id| {
-        let id = id.strip_prefix("chapter-")?;
-        let number = match id.split_once("-r") {
-            Some((n, revision)) => {
-                revision.parse::<u64>().ok()?;
-                n
-            }
-            None => id,
-        };
-        number.parse::<u64>().ok().filter(|n| *n > 0)
-    });
-    let chapter_meta = (fields["source_type"].is_null()
-        || fields["source_type"].as_str() == Some("chapter"))
-        && (fields["snapshot_id"].is_null() || snapshot_chapter.is_some());
-    let mut complete = chapter_meta;
-    let mut refs = Vec::new();
-    let mut record = |number: Option<u64>| {
-        if let Some(n) = number.filter(|n| *n > 0) {
-            refs.push(n);
-        } else {
-            complete = false;
-        }
-    };
-    if chapter_meta {
-        for key in ["source_sequence", "chapter_number"] {
-            if !fields[key].is_null() {
-                record(
-                    fields[key]
-                        .as_u64()
-                        .or_else(|| fields[key].as_str()?.parse().ok()),
-                );
-            }
-        }
-        if !fields["snapshot_id"].is_null() {
-            record(snapshot_chapter);
-        }
-    }
-    match &fields["sources"] {
-        Value::Sequence(items) => {
-            for item in items {
-                record(
-                    item.as_str()
-                        .and_then(|s| s.strip_suffix(".snapshot.json")?.parse().ok()),
-                );
-            }
-        }
-        Value::Null => {}
-        _ => record(None),
-    }
-    refs.sort_unstable();
-    refs.dedup();
-    (refs, complete)
+) -> impl Iterator<Item = String> {
+    let project = PathBuf::from(project);
+    let root = root.to_owned();
+    files.into_iter().filter(move |input| {
+        let path = Path::new(input);
+        let rel = path
+            .strip_prefix(&project)
+            .or_else(|_| path.strip_prefix(&root));
+        chapter.is_none()
+            || !rel.is_ok_and(|p| {
+                [
+                    "QM/entities",
+                    "wiki/entities",
+                    "QM/concepts",
+                    "wiki/concepts",
+                ]
+                .iter()
+                .any(|dir| p.starts_with(dir))
+            })
+    })
 }
 
 fn signature(sources: &HashMap<String, Source>) -> String {
@@ -517,11 +383,10 @@ pub(super) fn fingerprint(
         .context("无法访问项目目录")?;
     let mut chapters = Vec::new();
     let mut previous_draft_path = None;
-    let mut pages = BTreeMap::new();
+    let pages = BTreeMap::new();
     let mut sources = HashMap::new();
     let mut seen = HashSet::new();
-    let mut writing = WritingScope::default();
-    for input in ordered_files(project, &root, files, chapter) {
+    for input in requested_files(project, &root, files, chapter) {
         let (requested_path, path) = document_paths(project, &root, &input, chapter)?;
         if !seen.insert(path.clone()) {
             continue;
@@ -531,9 +396,7 @@ pub(super) fn fingerprint(
             .file_stem()
             .and_then(|s| s.to_str())
             .context("文件名无效")?;
-        if let Some((_, _, chapter_source)) =
-            writing.body(&content, chapter, title, path.strip_prefix(&root)?, &input)
-        {
+        if let Some((_, _, chapter_source)) = body(&content, chapter, title) {
             match chapter_source {
                 Some(ChapterSource::Final(chapter_number)) => chapters.push(ScopedChapter {
                     path: input.clone(),
@@ -543,14 +406,6 @@ pub(super) fn fingerprint(
                 None => {}
             }
             let hash = Sha256::digest(content.as_bytes());
-            if writing.page_sources.contains_key(&input) {
-                // read_file removes a UTF-8 BOM before returning the page to the WebView.
-                let decoded_hash = match content.strip_prefix('\u{feff}') {
-                    Some(decoded) => Sha256::digest(decoded.as_bytes()),
-                    None => hash,
-                };
-                pages.insert(input.clone(), format!("{decoded_hash:x}"));
-            }
             sources.insert(
                 input,
                 Source {
@@ -605,8 +460,7 @@ impl Store {
                 purge(&tx, &key)?;
             }
         }
-        let mut writing = WritingScope::default();
-        for input in ordered_files(project, &root, files, chapter) {
+        for input in requested_files(project, &root, files, chapter) {
             check_cancel(cancel)?;
             let (lexical, path) = document_paths(project, &root, &input, chapter)?;
             let relative = path.strip_prefix(&root)?;
@@ -620,9 +474,7 @@ impl Store {
                 .to_owned();
             let source = read_source(&path)?;
             let key = relative.to_str().context("文件路径编码无效")?;
-            let Some((document_body, line_offset, _)) =
-                writing.body(&source, chapter, &title, relative, &input)
-            else {
+            let Some((document_body, line_offset, _)) = body(&source, chapter, &title) else {
                 // A draft or future chapter can remain a valid general-search document.
                 // A source now marked AI-excluded must be removed even from the persisted index.
                 if chapter.is_none() || body(&source, None, &title).is_none() {
@@ -631,18 +483,6 @@ impl Store {
                 continue;
             };
             let hash: [u8; 32] = Sha256::digest(source.as_bytes()).into();
-            if writing.linked_pages.contains_key(&input) {
-                // Fingerprint/verify the routing data, but never expose its cached general-search rows.
-                sources.insert(
-                    input,
-                    Source {
-                        path,
-                        requested_path: lexical,
-                        hash,
-                    },
-                );
-                continue;
-            }
             let body_start = source.len() - document_body.len();
             let existing: Option<Vec<u8>> = tx
                 .query_row("SELECT hash FROM documents WHERE path=?1 AND NOT EXISTS (SELECT 1 FROM chunks c LEFT JOIN span_ranges r ON r.id=c.id WHERE c.path=?1 AND r.id IS NULL)", [key], |row| {
@@ -715,7 +555,6 @@ impl Store {
         Ok(Self {
             db,
             sources,
-            writing,
             corpus: Corpus::new(&titles)?,
             documents,
             average_tokens,
@@ -731,14 +570,6 @@ impl Store {
         let mut seen = HashSet::new();
         for c in candidates {
             check_cancel(cancel)?;
-            if let Some(page) = &c.via_page {
-                if seen.insert(page) {
-                    self.sources
-                        .get(page)
-                        .context("实体或概念页已超出范围")?
-                        .verify()?;
-                }
-            }
             if !seen.insert(&c.path) {
                 continue;
             }
@@ -747,15 +578,6 @@ impl Store {
                 .get(&c.path)
                 .context("片段超出请求的文件范围")?;
             src.verify()?;
-            if let Some(numbers) = self.writing.page_sources.get(&c.path) {
-                for n in numbers {
-                    let path = &self.writing.chapters[n];
-                    if seen.insert(path) {
-                        check_cancel(cancel)?;
-                        self.sources[path].verify()?;
-                    }
-                }
-            }
         }
         check_cancel(cancel)
     }
@@ -882,75 +704,9 @@ impl Store {
         excluded: &[i64],
         limit: usize,
     ) -> Result<Vec<Candidate>> {
-        self.candidates_in_paths(expression, required, excluded, limit, None)
-    }
-
-    pub fn writing_candidates(
-        &self,
-        lookup: &str,
-        expression: &str,
-        required: Option<&String>,
-        excluded: &[i64],
-        limit: usize,
-    ) -> Result<Vec<Candidate>> {
-        let ordinary = self.candidates(expression, required, excluded, limit)?;
-        let lookup = lookup.to_lowercase();
-        let mut lists = Vec::new();
-        for (page, links) in &self.writing.linked_pages {
-            if !links.names.iter().any(|name| lookup.contains(name)) {
-                continue;
-            }
-            let names = links
-                .names
-                .iter()
-                .map(|s| text::index_text(s))
-                .filter(|s| !s.is_empty())
-                .map(|s| text::quote(&s))
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            if names.is_empty() {
-                continue;
-            }
-            let paths: Vec<_> = links
-                .chapters
-                .iter()
-                .map(|n| &self.writing.chapters[n])
-                .collect();
-            let ranking = format!("({expression}) OR ({names})");
-            let body_names = format!("body : ({names})");
-            let mut hits = self.candidates_in_paths(
-                &ranking,
-                Some(&body_names),
-                excluded,
-                limit,
-                Some(&paths),
-            )?;
-            for hit in &mut hits {
-                hit.via_page = Some(page.clone());
-            }
-            if !hits.is_empty() {
-                lists.push(hits);
-            }
-        }
-        if lists.is_empty() {
-            return Ok(ordinary);
-        }
-        let linked = super::retrieval::interleave(lists, limit);
-        Ok(super::retrieval::interleave(vec![linked, ordinary], limit))
-    }
-
-    fn candidates_in_paths(
-        &self,
-        expression: &str,
-        required: Option<&String>,
-        excluded: &[i64],
-        limit: usize,
-        paths: Option<&[&String]>,
-    ) -> Result<Vec<Candidate>> {
         let sql = "SELECT v.id,v.input,v.title,v.heading,v.content,v.first,v.last
             FROM evidence JOIN temp.visible v ON v.id=evidence.rowid
             WHERE evidence MATCH ?1 AND v.id NOT IN (SELECT value FROM json_each(?2))
-            AND (?5 IS NULL OR v.input IN (SELECT value FROM json_each(?5)))
             ORDER BY sag_bm25(evidence,?3,2,2,1),v.id LIMIT ?4";
         let mut q = self.db.prepare_cached(sql)?;
         let ids = serde_json::to_string(excluded)?;
@@ -960,8 +716,7 @@ impl Store {
             |term| format!("({expression}) AND ({term})"),
         );
         let mut result = vec![];
-        let paths = paths.map(serde_json::to_string).transpose()?;
-        let mut rows = q.query(params![query, ids, stats, limit, paths])?;
+        let mut rows = q.query(params![query, ids, stats, limit])?;
         while let Some(row) = rows.next()? {
             result.push(Candidate {
                 id: row.get(0)?,
@@ -974,7 +729,6 @@ impl Store {
                 order: result.len(),
                 score: 0.,
                 previous_score: None,
-                via_page: None,
             });
         }
         Ok(result)

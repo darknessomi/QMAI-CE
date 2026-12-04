@@ -16,6 +16,7 @@ import {
   PERSONA_MIN_SUBSTRING_MATCH_CHARS,
   PERSONA_SUPPLEMENT_HEADING,
   normalizePersonaName,
+  isWritingPersona,
   type PersonaSkillIndex,
   type PersonaSkillMeta,
   type PersonaSkillTier,
@@ -127,10 +128,14 @@ export async function buildPersonaSkillContext(
   if (!matchingText.trim() && !backgroundText.trim()) return { skills: "", profileFacts }
 
   const pp = normalizePath(projectPath)
-  const index = await loadPersonaSkillIndex(pp)
+  const stored = await loadPersonaSkillIndex(pp)
+  const index = { ...stored, skills: stored.skills.filter(isWritingPersona) }
+  for (const meta of stored.skills) {
+    if (!isWritingPersona(meta)) profileFacts.set(meta.id, "")
+  }
   const excluded = new Set(briefs.filter((brief) => brief.excluded).map((brief) => brief.personaId ?? brief.authorPersonaId))
   const projectionIds = new Set(briefs.flatMap((brief) => brief.personaId && !brief.excluded ? [brief.personaId] : []))
-  const indexed = new Set(index.skills.map((meta) => meta.id))
+  const indexed = new Set(stored.skills.map((meta) => meta.id))
   const orphans = [...projectionIds].filter((id) => !indexed.has(id) && id === personaSkillIdFor(id))
   if (orphans.length && await loadPersonaSkillIndexStrict(pp).catch(() => null)) {
     // 从有效索引移除/退回候选时旧文件仍在磁盘，不应把其投影当作旧书唯一资料复活。

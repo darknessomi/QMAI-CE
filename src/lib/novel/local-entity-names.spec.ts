@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/commands/fs", () => ({
+  readFile: vi.fn(async () => "# 作者小传"),
   listDirectory: vi.fn(),
 }))
 
@@ -16,7 +17,7 @@ describe("local-entity-names", () => {
     vi.clearAllMocks()
   })
 
-  it("lists markdown stems from entities/characters/concepts without reading content", async () => {
+  it("只取作者资料目录的名称，排除历史实体与概念", async () => {
     vi.mocked(listDirectory).mockImplementation(async (path: string) => {
       if (path.endsWith("wiki/entities")) {
         return [
@@ -35,8 +36,8 @@ describe("local-entity-names", () => {
 
     const names = await listLocalEntityNames("/project")
 
-    expect(names).toHaveLength(3)
-    expect(names).toEqual(expect.arrayContaining(["郭靖", "黄蓉", "降龙十八掌"]))
+    expect(names).toEqual(["郭靖"])
+    expect(listDirectory).not.toHaveBeenCalledWith("/project/wiki/entities")
     expect(names).not.toContain("a")
   })
 
@@ -57,8 +58,8 @@ describe("local-entity-names", () => {
     await expect(detectLocalEntityMiss("/project", "黄蓉是谁")).resolves.toBe(true)
 
     vi.mocked(listDirectory).mockImplementation(async (path: string) => {
-      if (path.endsWith("wiki/entities")) {
-        return [{ name: "郭靖.md", path: "/project/wiki/entities/郭靖.md", is_dir: false }]
+      if (path.endsWith("wiki/outlines/人物小传")) {
+        return [{ name: "郭靖.md", path: "/project/wiki/outlines/人物小传/郭靖.md", is_dir: false }]
       }
       return []
     })

@@ -155,7 +155,7 @@ describe("syncSnapshotToMemory", () => {
     ].join("\n"))
   })
 
-  it("刷新同步后的图谱缓存，避免章节生成继续读取旧实体", async () => {
+  it("同步旧快照保留历史页且不自动新增实体", async () => {
     const beforeSync = await buildRetrievalGraph("/project")
     expect(Array.from(beforeSync.nodes.values()).map((node) => node.title)).toContain("手机")
 
@@ -163,8 +163,8 @@ describe("syncSnapshotToMemory", () => {
 
     const afterSync = await buildRetrievalGraph("/project")
     const titles = Array.from(afterSync.nodes.values()).map((node) => node.title)
-    expect(titles).not.toContain("手机")
-    expect(titles).toContain("灵石")
+    expect(titles).toContain("手机")
+    expect(titles).not.toContain("灵石")
   })
 
   it("生成的快照 Markdown 展示人物关系变化，JSON 继续保存图谱数据", async () => {
@@ -210,7 +210,7 @@ describe("syncSnapshotToMemory", () => {
     }
   })
 
-  it("同步大纲快照时清理旧格式来源名留下的旧实体", async () => {
+  it("大纲快照同步保留含旧格式来源名的资料", async () => {
     clearGraphCache()
     files.delete(normalizePathForTest("/project/wiki/entities/手机.md"))
     writeTestFile("/project/wiki/entities/手机.md", [
@@ -230,8 +230,8 @@ describe("syncSnapshotToMemory", () => {
 
     const afterSync = await buildRetrievalGraph("/project")
     const titles = Array.from(afterSync.nodes.values()).map((node) => node.title)
-    expect(titles).not.toContain("手机")
-    expect(titles).toContain("灵石")
+    expect(titles).toContain("手机")
+    expect(titles).not.toContain("灵石")
   })
 
   it("鍚屾澶х翰蹇収鏃朵細鐢熸垚鍙洖鐪嬬殑鍘嗗彶蹇収", async () => {
@@ -278,7 +278,7 @@ describe("syncSnapshotToMemory", () => {
     expect(archived.isHistorical).toBe(true)
   })
 
-  it("removes stale projection pages that only belong to the superseded snapshot id", async () => {
+  it("保留只引用历史修订的实体，交给独立清理入口处理", async () => {
     writeTestFile("/project/.qmai/novel/snapshots/001.snapshot.json", JSON.stringify({
       ...syncedSnapshot,
       summary: "old synced snapshot",
@@ -307,7 +307,7 @@ describe("syncSnapshotToMemory", () => {
 
     await syncSnapshotToMemory("/project", syncedSnapshot)
 
-    expect(files.has("/project/wiki/entities/mobile-phone.md")).toBe(false)
+    expect(files.has("/project/wiki/entities/mobile-phone.md")).toBe(true)
   })
 
   it("编辑、恢复及删除同步检索、人物页、时间线和进度，重提早章不使进度回退", async () => {

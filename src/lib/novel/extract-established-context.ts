@@ -1,38 +1,11 @@
-/**
- * 为章节记忆提取准备「已建立的设定」。
- *
- * ## 为什么需要它
- *
- * 物品分类里有两类判断：
- * - **归属**（主角/配角/反派在用）——不先知道谁是主角/配角/反派就无从归类；
- * - **有无意义**——用户明确要求「对着前面已写的内容判断」，因为一件道具的意义
- *   是随剧情建立的（第 3 章的一把钥匙，第 30 章揭示是祖宅钥匙时才有意义）。
- *
- * 章节提取原本是「本章正文 → JSON」的一次性调用，模型看不到任何已建立内容，
- * 只能凭「贵不贵重」猜。这里把最小必要的两项喂进去：**角色定位名册**与**已埋设伏笔**。
- *
- * ## 为什么取这两项、且只从这些低成本来源取
- *
- * - 角色定位：`wiki/characters/角色-<定位>-<名>.md` 的**文件名**就带定位，
- *   列一次目录即可，**不用读任何角色文件正文**（那是几十次 I/O）。
- * - 已埋设伏笔：`loadForeshadowingTracker` 一次读盘，取描述即可 ——
- *   描述本身就是「什么还有待回收」，正是判断道具是否有意义最直接的参照。
- *
- * 全程 best-effort：任何一步失败都只丢掉那一项。提取是摄取链的关键路径，
- * 不能因为「锦上添花的分类提示」把整章摄取搞失败。
- */
-
-import { listDirectory } from "@/commands/fs"
-import { normalizePath } from "@/lib/path-utils"
+import { readFile } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
+import { buildSourceHash, normalizeChapterSnapshot } from "./snapshot-format"
+import { mapWithConcurrency } from "@/lib/async-pool"
+import { prepareSagChapterScope } from "@/lib/sag-search"
+import type { ChapterSnapshot } from "./chapter-ingest"
 import { CHARACTER_ROLE_TYPES } from "./character-multi-agent"
-import { loadForeshadowingTracker } from "./foreshadowing-tracker"
-
-/** 已建立设定的字符上限，避免把提取提示词撑大（提取预算很紧）。 */
-const ESTABLISHED_CONTEXT_MAX_CHARS = 1_500
-
-/** 最多列几个角色 / 几条伏笔，防止长篇里名册本身变成大段文本。 */
-const MAX_ROSTER_ENTRIES = 40
-const MAX_FORESHADOWING_ENTRIES = 20
+import { buildMemoryProjection } from "./memory-rebuild"
 
 export interface CharacterRoleEntry {
   name: string
@@ -60,44 +33,60 @@ export function parseCharacterRoleFileName(fileName: string): CharacterRoleEntry
   return null
 }
 
-/**
- * 构建提取用的「已建立设定」文本；没有可用内容时返回空串。
- */
+export async function loadExtractionHistory(
+  projectPath: string, before: number, readableChapters?: ReadonlyMap<number, string>,
+): Promise<ChapterSnapshot[]> {
+  if (before <= 1) return []
+  // 与写作时采用相同的正文权限，草稿和大纲快照均不能成为已发生事实。
+  const chapters = readableChapters ?? (await prepareSagChapterScope(projectPath, before)).chapters
+  const { loadSnapshot } = await import("./chapter-ingest")
+  const sources = [...chapters].filter(([n]) => n > 0 && n < before)
+  const history = await mapWithConcurrency(sources, 12, async ([n, path]) => {
+    const snapshot = await loadSnapshot(projectPath, n)
+    if (snapshot?.formatVersion !== 2) return snapshot
+    const content = await readFile(path).catch(() => "")
+    if (!content) return null
+    if (snapshot.sourceHash === buildSourceHash(content)) return snapshot
+    const body = parseFrontmatter(content).body.replace(/\s+/gu, " ")
+    const memories = snapshot.memories?.filter(m => body.includes(m.quote.replace(/\s+/gu, " ")))
+    // 原稿有变时，只使用仍可在新正文定位的记忆。
+    return normalizeChapterSnapshot({ ...snapshot, summary: "", endingHook: "", memories })
+  })
+  return history.filter((s): s is ChapterSnapshot => !!s && !s.isHistorical && s.sourceType !== "outline")
+}
+
 export async function buildEstablishedContextForExtraction(
   projectPath: string,
+  chapterNumber: number,
+  precedingSnapshots?: readonly ChapterSnapshot[],
 ): Promise<string> {
-  const pp = normalizePath(projectPath)
-  const blocks: string[] = []
-
-  try {
-    const nodes = await listDirectory(`${pp}/wiki/characters`)
-    const roster = nodes
-      .map((node) => parseCharacterRoleFileName(node.name))
-      .filter((entry): entry is CharacterRoleEntry => entry !== null)
-      .slice(0, MAX_ROSTER_ENTRIES)
-    if (roster.length > 0) {
-      blocks.push(
-        `已建立的角色定位：${roster.map((entry) => `${entry.name}（${entry.role}）`).join("、")}`,
-      )
+  const snapshots = precedingSnapshots ?? await loadExtractionHistory(projectPath, chapterNumber).catch(() => [])
+  const history = snapshots.filter(s => s.chapterNumber > 0 && s.chapterNumber < chapterNumber && !s.isHistorical && s.sourceType !== "outline")
+    .sort((a, b) => b.chapterNumber - a.chapterNumber)
+  if (!history.length) return ""
+  const projection = buildMemoryProjection(history)
+  const open = projection.foreshadows.items.filter(f => f.status === "planted" || f.status === "advanced")
+    .sort((a, b) => Math.max(b.plantedChapter, ...b.advancedChapters) - Math.max(a.plantedChapter, ...a.advancedChapters))
+    .map(f => `第${f.plantedChapter}章 ${f.name}：${f.description}`)
+  const properties = new Set<string>()
+  const facts = history.flatMap(s => s.newCanonFacts.flatMap(text => {
+    const fact = s.memories?.find(m => m.text === text && m.field === "newCanonFacts")
+    if (fact?.subject && fact.attribute && fact.value) {
+      const key = JSON.stringify([fact.subject, fact.attribute])
+      if (properties.has(key)) return []
+      properties.add(key)
     }
-  } catch { /* 没有角色目录就是没有名册，不影响提取 */ }
-
-  try {
-    const store = await loadForeshadowingTracker(pp).catch(() => null)
-    const active = (store?.items ?? [])
-      .filter((item) => item.status !== "abandoned")
-      .slice(0, MAX_FORESHADOWING_ENTRIES)
-      .map((item) => item.description)
-      .filter((description) => description.trim().length > 0)
-    if (active.length > 0) {
-      blocks.push(`尚未回收的伏笔：${active.join("；")}`)
-    }
-  } catch { /* 同理：伏笔读不到只是少一项参照 */ }
-
-  if (blocks.length === 0) return ""
-
-  const joined = blocks.join("\n")
-  return joined.length <= ESTABLISHED_CONTEXT_MAX_CHARS
-    ? joined
-    : `${joined.slice(0, ESTABLISHED_CONTEXT_MAX_CHARS - 1)}…`
+    return [`第${s.chapterNumber}章 ${text}`]
+  }))
+  const identities = history.flatMap(s => (s.memories ?? []).filter(m => m.subject && m.alias)
+    .map(m => `第${s.chapterNumber}章 ${m.subject}：${m.alias}（${m.quote}）`))
+  const sections: [string, string[], number][] = [
+    ["有原文依据的身份", identities, 350],
+    ["尚未回收的伏笔", open, 500],
+    ["此前已发生的事实", facts, 620],
+  ]
+  return sections.map(([label, items, limit]) => {
+    if (!items.length) return ""
+    return `${label}：${items.join("；")}`.slice(0, limit)
+  }).filter(Boolean).join("\n")
 }

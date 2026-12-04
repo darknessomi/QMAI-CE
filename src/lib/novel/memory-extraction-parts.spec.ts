@@ -42,3 +42,13 @@ it("短章只提取一次，未创建断点", async () => {
   expect(call).toHaveBeenCalledExactlyOnceWith("短章", "")
   expect(files.size).toBe(0)
 })
+
+it("新格式分段保留每条原文，重试后兼容数组由合并记录派生", async () => {
+  const result = await extractMemoryInParts({ ...options, extract: async (body) => normalizeChapterSnapshot({
+    chapterId: "chapter-3", chapterNumber: 3, formatVersion: 2, summary: "摘要",
+    memories: [{ field: "events", text: body[0], quote: body.slice(0, 3) }],
+  })! })
+  expect(result.snapshot.events).toEqual(["甲", "章"])
+  expect(result.snapshot.memories?.map(m => m.quote)).toEqual(["甲甲甲", "章尾完"])
+  expect(result.snapshot.characters).toEqual([])
+})

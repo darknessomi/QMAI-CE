@@ -1,7 +1,7 @@
 import { extractMemoryInParts, finishMemoryExtraction, type MemoryExtraction } from "./memory-extraction-parts"
 import { CHAPTER_BODY_EXCERPT_MAX_CHARS } from "./chapter-excerpts"
 import { resolveOutlineIngestIdentity } from "./outline-ingest-utils"
-import { normalizeChapterSnapshot, buildSourceHash } from "./snapshot-format"
+import { normalizeChapterSnapshot, snapshotForStorage, buildSourceHash } from "./snapshot-format"
 import { finishMemoryRefresh, markMemoryRefreshPending } from "./memory-refresh-status"
 export { buildSourceHash } from "./snapshot-format"
 import { readFile, writeFileAtomic, listDirectory, fileExists, createDirectory, deleteFile } from "@/commands/fs"
@@ -15,12 +15,14 @@ import { streamChat, type StreamCallbacks } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
 import type { LlmConfig } from "@/stores/wiki-store"
-import { canonicalizeSnapshotCharacters, writeSnapshotToWiki, writePatchFieldsToWiki } from "./graph-adapter"
+import { canonicalizeSnapshotCharacters } from "./graph-adapter"
 import { resolveNovelModel } from "./model-resolver"
 import { listChapterSources, refreshProjectMemory, type ChapterSource } from "./refresh-memory"
 export { createRetrievalStore } from "./refresh-memory"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { learnPersonaSkillsFromChapter } from "./persona-skill-learning"
+import { rebuildPersonaMemoryFacts } from "./persona-skill-facts"
+import { verifyExtractedChapterMemories, type ChapterMemory } from "./chapter-memory-records"
+export type { ChapterMemory } from "./chapter-memory-records"
 import { buildChapterIngestOutput, type ChapterIngestOutput } from "./chapter-ingest-output"
 import { isValidMemorySnapshot } from "./memory-rebuild"
 import { clearGraphCache } from "@/lib/graph-relevance"
@@ -41,7 +43,7 @@ import { buildEstablishedContextForExtraction } from "./extract-established-cont
 import { filterRemovedMemories, loadMemoryCleanupPolicy, withMemoryWriteLock, type MemoryField, type MemoryRemoval } from "./memory-cleanup-policy"
 
 export interface ValidationWarning {
-  type: "entity_new" | "canon_conflict"
+  type: "entity_new" | "canon_conflict" | "unverified_quote"
   message: string
 }
 
@@ -83,6 +85,8 @@ export interface EventDetail {
 }
 
 export interface ChapterSnapshot {
+  formatVersion?: 2
+  memories?: ChapterMemory[]
   chapterId: string
   chapterNumber: number
   sourceHash?: string
@@ -211,6 +215,8 @@ interface IngestResult {
 
 interface IngestChapterOptions {
   allowDraft?: boolean
+  deferDerivedRebuild?: boolean
+  establishedSnapshots?: readonly ChapterSnapshot[]
 }
 
 export async function ingestChapter(
@@ -288,10 +294,7 @@ export async function ingestChapter(
   })
   let extraction: MemoryExtraction
   try {
-    // 先备好「已建立设定」：物品分类要判断归属（谁是主角/配角/反派）与有无意义
-    // （对照已埋设伏笔），只看本章正文是判不准的。读取失败会退化成空串，
-    // 提示词随之与改造前完全一致，绝不会因此中断摄取。
-    const establishedContext = await buildEstablishedContextForExtraction(pp)
+    const establishedContext = await buildEstablishedContextForExtraction(pp, chapterNumber, options.establishedSnapshots)
       .catch(() => "")
     extraction = await extractSnapshotWithLLM(
       pp, chapterNumber, body, runtimeLlmConfig, signal, establishedContext,
@@ -308,59 +311,23 @@ export async function ingestChapter(
 
   return withMemoryWriteLock(pp, async () => {
     if (signal?.aborted) return logFail("cancelled", "已取消")
-    if (extraction.checkpointPath && await readFile(chapterPath) !== content) {
+    if (await readFile(chapterPath) !== content) {
       return logFail("extract_failed", "提取期间章节已修改，请使用新稿重新提取")
     }
     Object.assign(snapshot, filterRemovedMemories(snapshot, await loadMemoryCleanupPolicy(pp)))
 
     try {
-      const [entityWarnings, canonWarnings] = await Promise.all([
-        validateEntityReferences(pp, snapshot),
-        validateCanonConflicts(pp, snapshot),
-      ])
-      snapshot.validationWarnings = [...entityWarnings, ...canonWarnings]
+      snapshot.validationWarnings = [...(snapshot.validationWarnings ?? []), ...await validateCanonConflicts(pp, snapshot)]
     } catch (err) {
       console.warn("[Chapter Ingest] Validation failed:", err instanceof Error ? err.message : err)
-      snapshot.validationWarnings = []
     }
 
     const syncResult = await syncSnapshotToMemoryUnlocked(pp, snapshot, {
+      deferDerivedRebuild: options.deferDerivedRebuild,
       source: { filePath: normalizePath(chapterPath).slice(pp.length + 1), sourceHash: buildSourceHash(content) },
       title: typeof fm.title === "string" ? fm.title : undefined,
     })
     await finishMemoryExtraction(extraction.checkpointPath)
-
-    try {
-      const patchPath = `${pp}/.qmai/novel/chapter-ingest-output/${String(snapshot.chapterNumber).padStart(3, "0")}.wiki-patch.json`
-      const patchJson = await readFile(patchPath)
-      const patch = JSON.parse(patchJson)
-      const patchPaths = await writePatchFieldsToWiki(pp, patch)
-      if (patchPaths.length > 0) {
-        console.log(`[Chapter Ingest] Wrote ${patchPaths.length} entity pages from wiki patch fields`)
-      }
-    } catch (err) {
-      console.warn("[Chapter Ingest] Wiki patch fields write failed:", err instanceof Error ? err.message : err)
-    }
-
-    // 人物 Skill：提取记忆时顺带学习（首次建档 / 再次完善）。
-    // 后台异步、不阻塞「提取记忆」按钮；整章所有人物合并成一次 LLM 调用。
-    // 这里刻意不 await：学习失败只 warn，绝不能影响章节摄取本身。
-    //
-    // 首次和重新提取都学习，已学过的章节由人物学习流程去重。
-    void learnPersonaSkillsFromChapter({
-      projectPath: pp,
-      chapter: {
-        chapterNumber: snapshot.chapterNumber,
-        chapterBody: body,
-        characters: snapshot.characters,
-        characterAliases: snapshot.characterAliases,
-      },
-      // 整份快照一起下去：人物 Skill 的「当前状态 / 出场组织 / 认知变化 / 关系变化」
-      // 由它投影（不调模型），所以模型不可用时这四段照样更新。
-      chapterSnapshot: snapshot,
-      llmConfig: runtimeLlmConfig,
-      signal,
-    })
 
     await appendChapterIngestLog(pp, {
       event: "ok",
@@ -370,7 +337,7 @@ export async function ingestChapter(
       provider: runtimeLlmConfig.provider,
       elapsedMs: Date.now() - startedAt,
     })
-    return { snapshot: { ...snapshot, memorySyncedAt: syncResult.memorySyncedAt } }
+    return { snapshot: syncResult.snapshot }
   })
 }
 
@@ -422,39 +389,60 @@ async function extractNovelMemory(options: {
   llmConfig: LlmConfig; signal?: AbortSignal; systemPrompt: string; prompt: (body: string) => string
 }): Promise<MemoryExtraction> {
   const { llmConfig, chapterNumber, chapterId, systemPrompt, signal } = options
+  async function requestObject(prompt: string) {
+    const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }, { role: "user", content: prompt }]
+    let result = ""
+    let streamError: Error | null = null
+    const callbacks: StreamCallbacks = {
+      onToken: token => { result += token },
+      onDone: () => {},
+      onError: error => { streamError = error },
+    }
+    signal?.throwIfAborted()
+    await streamChat(llmConfig, messages, callbacks, signal, {
+      ...CHAPTER_EXTRACT_REQUEST_OVERRIDES, max_tokens: resolveChapterExtractMaxTokens(llmConfig.maxContextSize),
+    })
+    signal?.throwIfAborted()
+    if (streamError) throw streamError
+    if (!result.trim()) throw new Error("快照提取失败：模型返回空内容（流结束但没有任何正文）")
+    const parsed = parseLlmJsonObject(result)
+    if (!parsed) throw new Error(`快照提取失败：模型没有返回可解析的 JSON。${previewLlmOutput(result, 400)}`)
+    return parsed
+  }
   return extractMemoryInParts({
+    chapterMemory: chapterNumber > 0,
     source: options.content, budget: options.bodyBudget, projectPath: options.projectPath, sourceKey: chapterId,
     requestKey: JSON.stringify([llmConfig.provider, llmConfig.customEndpoint, llmConfig.model, systemPrompt, options.prompt("")]),
     signal,
     async extract(body, instructions) {
-      const messages: ChatMessage[] = [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: options.prompt(body) + instructions },
-      ]
-      let result = ""
-      let streamError: Error | null = null
-      const callbacks: StreamCallbacks = {
-        onToken: token => { result += token },
-        onDone: () => {},
-        onError: error => { streamError = error },
+      const parsed = await requestObject(options.prompt(body) + instructions)
+      let fields: Record<string, unknown> = { ...parsed, validationWarnings: [] }
+      if (chapterNumber > 0) {
+        const { memories, omitted, repairFailed } = await verifyExtractedChapterMemories(parsed.memories, body, requestObject, signal)
+        const reason = repairFailed ? "复核请求未返回有效结果" : "复核后仍缺少原文依据"
+        fields = {
+          formatVersion: 2, memories,
+          // 有条目被剔除时，旧摘要和钩子可能复述同一说法。
+          summary: omitted ? memories.map(m => m.text).join("；").slice(0, 200) : parsed.summary,
+          endingHook: omitted ? "" : parsed.endingHook,
+          validationWarnings: omitted ? [{ type: "unverified_quote", message: `${omitted} 条记忆${reason}，已略过。` }] : [],
+        }
       }
-      await streamChat(llmConfig, messages, callbacks, signal, {
-        ...CHAPTER_EXTRACT_REQUEST_OVERRIDES,
-        max_tokens: resolveChapterExtractMaxTokens(llmConfig.maxContextSize),
-      })
-      signal?.throwIfAborted()
-      if (streamError) throw streamError
-      if (!result.trim()) throw new Error("快照提取失败：模型返回空内容（流结束但没有任何正文）")
-      const parsed = parseLlmJsonObject(result)
-      if (!parsed) throw new Error(`快照提取失败：模型没有返回可解析的 JSON。${previewLlmOutput(result, 400)}`)
-      const snapshot = normalizeChapterSnapshot({ ...parsed, chapterNumber, chapterId, validationWarnings: [] })
-      if (!snapshot) throw new Error("模型返回的快照格式无效")
+      const snapshot = normalizeChapterSnapshot({ ...fields, chapterNumber, chapterId })
+      if (!snapshot || !snapshot.summary.trim()) throw new Error("模型返回的快照或摘要无效")
       return snapshot
     },
   })
 }
 
 function snapshotToMarkdown(snapshot: ChapterSnapshot): string {
+  if (snapshot.formatVersion === 2) {
+    const lines = [`# 第${snapshot.chapterNumber}章 快照`, "", "## 摘要", snapshot.summary, "", "## 续写记忆"]
+    for (const memory of snapshot.memories ?? []) lines.push(`- ${memory.text}`, `  原文：${memory.quote}`)
+    if (snapshot.endingHook) lines.push("", "## 结尾钩子", snapshot.endingHook)
+    for (const warning of snapshot.validationWarnings ?? []) lines.push(`- 校验：${warning.message}`)
+    return lines.join("\n")
+  }
   const md = [
     `# 第${snapshot.chapterNumber}章 快照`,
     "",
@@ -553,7 +541,7 @@ async function backupSnapshotBeforeOverwrite(projectPath: string, chapterNumber:
     chapterNumber,
   })
   const currentJson = normalizedCurrent
-    ? JSON.stringify(ensureSnapshotIdentity(normalizedCurrent, { isHistorical: true }), null, 2)
+    ? JSON.stringify(snapshotForStorage(ensureSnapshotIdentity(normalizedCurrent, { isHistorical: true })), null, 2)
     : currentRaw
   const historyDir = snapshotHistoryDir(projectPath, chapterNumber)
   await createDirectory(historyDir)
@@ -599,12 +587,10 @@ export async function restoreSnapshotHistory(
       { chapterId: `chapter-${chapterNumber}`, chapterNumber },
     )
     if (!snapshot) {
-      throw new Error("Invalid snapshot history file.")
+      throw new Error("历史快照格式无效")
     }
     const restoredCurrent = materializeRestoredCurrentSnapshot(snapshot, currentSnapshot)
     Object.assign(restoredCurrent, filterRemovedMemories(restoredCurrent, await loadMemoryCleanupPolicy(pp)))
-    const writtenEntityPaths = await writeSnapshotToWiki(pp, restoredCurrent)
-    await cleanupSupersededEntityFiles(pp, restoredCurrent, writtenEntityPaths)
     await saveSnapshot(pp, restoredCurrent)
     if (chapterNumber > 0) {
       await rebuildDerivedMemoryFromSnapshots(pp, restoredCurrent)
@@ -616,6 +602,7 @@ export async function restoreSnapshotHistory(
 }
 
 interface SyncSnapshotToMemoryResult {
+  snapshot: ChapterSnapshot
   writtenEntityPaths: string[]
   memoryPagePaths: string[]
   memorySyncedAt: string
@@ -660,45 +647,9 @@ async function syncSnapshotToMemoryUnlocked(
     { chapterId: snapshot.chapterId, chapterNumber: snapshot.chapterNumber },
   )
   if (!normalizedSnapshot) {
-    throw new Error("Invalid snapshot data.")
+    throw new Error("快照格式无效")
   }
   const syncedSnapshot = materializeNextCurrentSnapshot(normalizedSnapshot, currentSnapshot)
-
-  // 获取同步前该快照关联的旧实体文件（用于清理）
-  const entitiesDir = `${pp}/wiki/entities`
-  let oldEntityFiles: string[] = []
-  try {
-    const tree = await listDirectory(entitiesDir)
-    oldEntityFiles = tree.filter(f => f.name.endsWith(".md")).map(f => f.name)
-  } catch { /* entities dir may not exist */ }
-
-  const writtenEntityPaths = await writeSnapshotToWiki(pp, syncedSnapshot)
-  await cleanupSupersededEntityFiles(pp, syncedSnapshot, writtenEntityPaths)
-
-  // 清理旧实体：如果一个实体文件不在新写入列表中，且其内容引用了当前快照的 source，则删除
-  const writtenFileNames = new Set(writtenEntityPaths.map(p => p.split("/").pop() ?? ""))
-  const snapshotSourceFiles = new Set(snapshotSourceFileNameCandidates(syncedSnapshot.chapterNumber))
-
-  for (const oldFile of oldEntityFiles) {
-    if (writtenFileNames.has(oldFile)) continue // 仍然存在于新快照中，保留
-    try {
-      const filePath = `${entitiesDir}/${oldFile}`
-      const content = await readFile(filePath)
-      if (shouldDeleteSupersededProjectionContent(content, syncedSnapshot)) {
-        await deleteFile(filePath)
-        continue
-      }
-      // 只删除引用了当前快照 source 的实体文件
-      if (Array.from(snapshotSourceFiles).some(sourceFile => content.includes(sourceFile))) {
-        // 检查是否还被其他快照引用
-        const allSources = content.match(/[A-Za-z0-9_-]+\.snapshot\.json/g) ?? []
-        const onlyCurrentSource = allSources.length > 0 && allSources.every(s => snapshotSourceFiles.has(s))
-        if (onlyCurrentSource) {
-          await deleteFile(filePath)
-        }
-      }
-    } catch { /* skip errors */ }
-  }
 
   await backupSnapshotBeforeOverwrite(pp, syncedSnapshot.chapterNumber)
   await saveSnapshot(pp, syncedSnapshot, { title: options?.title })
@@ -711,93 +662,9 @@ async function syncSnapshotToMemoryUnlocked(
   }
 
   await finishMemoryExtraction(pending?.checkpointPath)
-  return { writtenEntityPaths, memoryPagePaths, memorySyncedAt }
+  return { snapshot: syncedSnapshot, writtenEntityPaths: [], memoryPagePaths, memorySyncedAt }
 }
 
-function snapshotSourceFileNameCandidates(chapterNumber: number): string[] {
-  const canonical = chapterNumber < 0
-    ? `outline-${String(Math.abs(chapterNumber)).padStart(3, "0")}.snapshot.json`
-    : `${String(chapterNumber).padStart(3, "0")}.snapshot.json`
-  const legacy = `${String(chapterNumber).padStart(3, "0")}.snapshot.json`
-  return Array.from(new Set([canonical, legacy]))
-}
-
-function extractFrontmatterString(content: string, key: string): string | null {
-  const match = content.match(new RegExp(`^${key}:\\s*["']?(.+?)["']?\\s*$`, "m"))
-  return match?.[1]?.trim() || null
-}
-
-function extractFrontmatterNumber(content: string, key: string): number | null {
-  const value = extractFrontmatterString(content, key)
-  if (!value) return null
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
-function shouldDeleteSupersededProjectionContent(content: string, snapshot: ChapterSnapshot): boolean {
-  const currentSnapshot = ensureSnapshotIdentity(snapshot)
-  const snapshotId = extractFrontmatterString(content, "snapshot_id")
-  if (snapshotId && currentSnapshot.supersedes && snapshotId === currentSnapshot.supersedes) {
-    return true
-  }
-
-  const sourceType = extractFrontmatterString(content, "source_type")
-  const sourceSequence = extractFrontmatterNumber(content, "source_sequence")
-  const sourceRevision = extractFrontmatterNumber(content, "source_revision")
-  if (
-    sourceType
-    && sourceSequence
-    && sourceRevision
-    && sourceType === currentSnapshot.sourceType
-    && sourceSequence === currentSnapshot.sourceSequence
-    && sourceRevision < (currentSnapshot.revision ?? 1)
-  ) {
-    return true
-  }
-
-  return false
-}
-
-async function cleanupSupersededEntityFiles(
-  projectPath: string,
-  snapshot: ChapterSnapshot,
-  writtenEntityPaths: string[],
-): Promise<void> {
-  const entitiesDir = `${projectPath}/wiki/entities`
-  const writtenFileNames = new Set(writtenEntityPaths.map((path) => path.split("/").pop() ?? ""))
-  const snapshotSourceFiles = new Set(snapshotSourceFileNameCandidates(snapshot.chapterNumber))
-
-  let oldEntityFiles: string[] = []
-  try {
-    const tree = await listDirectory(entitiesDir)
-    oldEntityFiles = tree.filter((file) => file.name.endsWith(".md")).map((file) => file.name)
-  } catch {
-    return
-  }
-
-  for (const oldFile of oldEntityFiles) {
-    if (writtenFileNames.has(oldFile)) continue
-    try {
-      const filePath = `${entitiesDir}/${oldFile}`
-      const content = await readFile(filePath)
-      if (shouldDeleteSupersededProjectionContent(content, snapshot)) {
-        await deleteFile(filePath)
-        continue
-      }
-      if (Array.from(snapshotSourceFiles).some((sourceFile) => content.includes(sourceFile))) {
-        const allSources = content.match(/[A-Za-z0-9_-]+\.snapshot\.json/g) ?? []
-        const onlyCurrentSource = allSources.length > 0 && allSources.every((sourceFile) => snapshotSourceFiles.has(sourceFile))
-        if (onlyCurrentSource) {
-          await deleteFile(filePath)
-        }
-      }
-    } catch {
-      // ignore cleanup failures per file
-    }
-  }
-}
-
-/** 调用方持有项目记忆写锁。快照读取失败时终止，避免用缺页数据重建。 */
 export async function rebuildDerivedMemoryFromSnapshots(
   projectPath: string,
   latestSnapshot?: ChapterSnapshot,
@@ -822,7 +689,7 @@ async function rebuildMemory(
 ): Promise<string[]> {
   const pp = normalizePath(projectPath)
   const sources = await listChapterSources(pp)
-  if (latestSnapshot && options?.source) sources.set(latestSnapshot.chapterNumber, options.source)
+  if (latestSnapshot && options?.source) sources.set(latestSnapshot.chapterNumber, { ...sources.get(latestSnapshot.chapterNumber), ...options.source })
   const actual = [...sources.keys()]
   const policy = await loadMemoryCleanupPolicy(pp)
   const snapshotDir = `${pp}/.qmai/novel/snapshots`
@@ -839,7 +706,9 @@ async function rebuildMemory(
     return filterRemovedMemories(loaded, policy)
   }))
   const valid = snapshots.filter((snapshot) => isValidMemorySnapshot(snapshot, actual))
-  return refreshProjectMemory(pp, valid, { sources, fields: options?.fields })
+  const paths = await refreshProjectMemory(pp, valid, { sources, fields: options?.fields })
+  if (!options?.fields) await rebuildPersonaMemoryFacts(pp, valid.filter(s => sources.get(s.chapterNumber)?.readableFinal))
+  return paths
 }
 
 export async function finalizeProjectMemoryRebuild(projectPath: string): Promise<void> {
@@ -885,7 +754,7 @@ async function saveSnapshot(projectPath: string, snapshot: ChapterSnapshot,
     chapterNumber: snapshot.chapterNumber,
   })
   if (!normalizedSnapshot) {
-    throw new Error("Invalid snapshot data.")
+    throw new Error("快照格式无效")
   }
   const snapshotDir = `${projectPath}/.qmai/novel/snapshots`
   const jsonPath = snapshotJsonPath(projectPath, normalizedSnapshot.chapterNumber)
@@ -898,7 +767,7 @@ async function saveSnapshot(projectPath: string, snapshot: ChapterSnapshot,
     await markMemoryRefreshPending(projectPath)
     await writeFileAtomic(jobPath, JSON.stringify({ operation: "save", title: options.title }))
   }
-  await writeFileAtomic(jsonPath, JSON.stringify(normalizedSnapshot, null, 2))
+  await writeFileAtomic(jsonPath, JSON.stringify(snapshotForStorage(normalizedSnapshot), null, 2))
   await writeFileAtomic(mdPath, snapshotToMarkdown(normalizedSnapshot))
   if (snapshot.chapterNumber > 0) await saveChapterIngestOutput(projectPath, normalizedSnapshot, { title: options.title })
   if (needsJob && await fileExists(jobPath)) await deleteFile(jobPath)
@@ -924,46 +793,12 @@ async function saveChapterIngestOutput(projectPath: string, snapshot: ChapterSna
 
   await createDirectory(outputDir)
   await writeFileAtomic(`${prefix}.output.json`, JSON.stringify(output, null, 2))
-  await writeFileAtomic(`${prefix}.wiki-patch.json`, JSON.stringify(output.wikiUpdatePatch, null, 2))
-
-  return output
-}
-
-async function validateEntityReferences(
-  projectPath: string,
-  snapshot: ChapterSnapshot,
-): Promise<ValidationWarning[]> {
-  const warnings: ValidationWarning[] = []
-  const entitiesDir = `${projectPath}/wiki/entities`
-
-  const categories = [
-    { key: "characters" as const, label: "人物" },
-    { key: "locations" as const, label: "地点" },
-    { key: "organizations" as const, label: "组织" },
-    { key: "items" as const, label: "物品" },
-  ]
-
-  const checks = categories.flatMap(({ key, label }) =>
-    snapshot[key].map(async (name) => {
-      try {
-        const exists = await fileExists(`${entitiesDir}/${name}.md`)
-        return { name, exists, label }
-      } catch {
-        return { name, exists: false, label }
-      }
-    }),
-  )
-  const results = await Promise.all(checks)
-  for (const { name, exists, label } of results) {
-    if (!exists) {
-      warnings.push({
-        type: "entity_new",
-        message: `新${label}: ${name}`,
-      })
-    }
+  const patchPath = `${prefix}.wiki-patch.json`
+  if (snapshot.formatVersion !== 2 || await fileExists(patchPath)) {
+    await writeFileAtomic(patchPath, JSON.stringify(output.wikiUpdatePatch, null, 2))
   }
 
-  return warnings
+  return output
 }
 
 async function validateCanonConflicts(

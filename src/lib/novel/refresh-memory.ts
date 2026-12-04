@@ -1,7 +1,8 @@
 import { createDirectory, deleteFile, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { mapWithConcurrency } from "@/lib/async-pool"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { isChapterPage, parseChapterNumber } from "./chapter-meta"
+import { isAiExcluded } from "./ai-exclude"
+import { isChapterPage, isFinalChapter, parseChapterNumber } from "./chapter-meta"
 import { normalizePath } from "@/lib/path-utils"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { CharacterStateStore } from "./character-state"
@@ -16,6 +17,7 @@ import { buildWritingProgress } from "./tracking-updater"
 
 export interface ChapterSource {
   filePath: string
+  readableFinal?: boolean
   sourceHash?: string
   title?: string
 }
@@ -34,10 +36,10 @@ export async function listChapterSources(pp: string): Promise<Map<number, Chapte
     const { frontmatter } = parseFrontmatter(await readFile(node.path))
     if (!frontmatter || !isChapterPage(frontmatter)) return null
     const number = parseChapterNumber(frontmatter.chapter_number)
-    return number === null ? null : { number, title: typeof frontmatter.title === "string" ? frontmatter.title : undefined }
+    return number === null ? null : { number, readableFinal: isFinalChapter(frontmatter) && !isAiExcluded(frontmatter), title: typeof frontmatter.title === "string" ? frontmatter.title : undefined }
   })
   chapters.forEach((chapter, index) => {
-    if (chapter) sources.set(chapter.number, { filePath: normalizePath(files[index].path).slice(pp.length + 1), title: chapter.title })
+    if (chapter) sources.set(chapter.number, { filePath: normalizePath(files[index].path).slice(pp.length + 1), title: chapter.title, readableFinal: chapter.readableFinal })
   })
   return sources
 }

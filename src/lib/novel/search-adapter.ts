@@ -1,5 +1,4 @@
 import { eligibleChapterNumber, searchSagProject, type ChapterScope } from "@/lib/sag-search"
-import { sha256Text } from "@/lib/context-hub/fingerprint"
 import { getJevConfig } from "@/lib/jev-config"
 import { searchWiki } from "@/lib/search"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -55,7 +54,7 @@ const SOURCE_TIE_PRIORITY: Record<LocalSearchResult["type"], number> = {
 }
 
 export function isAuthoritativeGenerationPath(path: string): boolean {
-  return /\/(?:wiki|QM)\/(entities|concepts|memory|chapters)\//.test(path)
+  return /\/(?:wiki|QM)\/(memory|chapters)\//.test(path)
     || /\/(?:wiki|QM)\/canon\.md$/.test(path)
     || /\/\.qmai\/novel\/snapshots\//.test(path)
 }
@@ -69,7 +68,7 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   const topK = params.topK ?? 5
   if (getJevConfig()) {
     const hits = await searchSagProject(pp, params.query, topK, {
-      beforeChapter: params.authoritativeOnly ? params.chapterNumber : undefined, signal: params.signal,
+      beforeChapter: params.authoritativeOnly ? (params.chapterNumber ?? Number.MAX_SAFE_INTEGER) : undefined, signal: params.signal,
     })
     return hits.map(hit => ({
       type: "sag", path: hit.path, title: hit.title, snippet: hit.content, relevance: hit.score,
@@ -83,7 +82,9 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   if (params.includeKeyword !== false) {
     const pKeyword = runSearchBranch("keyword", searchWiki(pp, params.query, {
       localOnly: true,
+      skipEntityDirectories: params.authoritativeOnly,
       signal: params.signal,
+      acceptPath: params.authoritativeOnly ? isAuthoritativeGenerationPath : undefined,
       acceptFile: (path, content) => !isAiExcludedContent(content)
         && (!params.authoritativeOnly || eligibleLocalSource(path, content, params.chapterNumber, params.chapterScope)),
     })).then(items => {
@@ -101,7 +102,7 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   }
 
   if (params.includeGraph) {
-    const pGraph = runSearchBranch("graph", runGraphSearch(pp, params.query, topK, params.authoritativeOnly ? params.chapterNumber : undefined, params.chapterScope)).then(items => {
+    const pGraph = runSearchBranch("graph", runGraphSearch(pp, params.query, topK, params.authoritativeOnly ? params.chapterNumber : undefined, params.chapterScope, params.authoritativeOnly)).then(items => {
       console.log("[novelMixedSearch] graph done, got", items.length)
       results.push(...rankSourceResults(items))
     })
@@ -148,10 +149,7 @@ export function isEntityOrConceptPath(path: string): boolean {
 
 export async function eligibleLocalSource(path: string, content: string, chapterNumber?: number, scope?: ChapterScope): Promise<boolean> {
   if (isAiExcludedContent(content) || isHistoricalProjectionSnippet(path, content)) return false
-  if ((chapterNumber || scope) && isEntityOrConceptPath(path)) {
-    const approvedHash = scope?.pages.get(normalizePath(path))
-    return !!approvedHash && approvedHash === await sha256Text(content)
-  }
+  if (isEntityOrConceptPath(path)) return false
   if (chapterNumber && /\/(?:wiki|QM)\/chapters\//.test(normalizePath(path))) {
     return eligibleChapterNumber(path, content, chapterNumber) !== null
   }
@@ -208,10 +206,11 @@ async function runGraphSearch(
   topK: number,
   chapterNumber?: number,
   scope?: ChapterScope,
+  writing = false,
 ): Promise<LocalSearchResult[]> {
   try {
     const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
-    const graph = await buildRetrievalGraph(pp)
+    const graph = await buildRetrievalGraph(pp, 0, writing)
     if (graph.nodes.size === 0) return []
 
     const tokens = query
@@ -250,7 +249,7 @@ async function runGraphSearch(
             scoredNodes.push({
               title: node.title,
               path: node.path,
-              snippet: content.slice(0, 300).replace(/\n/g, " "),
+              snippet: node.evidence ?? content.slice(0, 300).replace(/\n/g, " "),
               relevance: Math.round(relevance * 100) / 100,
             })
           } catch {}

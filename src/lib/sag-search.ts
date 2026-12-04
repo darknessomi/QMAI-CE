@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
-import { fileExists, listDirectory } from "@/commands/fs"
+import { listDirectory } from "@/commands/fs"
 import { getJevConfig } from "@/lib/jev-config"
 import { normalizePath } from "@/lib/path-utils"
 import { parsePersonaProjectionFrontmatter } from "@/lib/novel/persona-projection"
@@ -67,17 +67,11 @@ export function eligibleChapterNumber(path: string, content: string, beforeChapt
   return isFinalChapter(frontmatter) || previousDraft ? number : null
 }
 
-async function listSagFiles(projectPath: string, beforeChapter?: number, includePages = false): Promise<string[]> {
+async function listSagFiles(projectPath: string, beforeChapter?: number): Promise<string[]> {
   if (beforeChapter !== undefined && beforeChapter <= 1) return []
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   const directory = beforeChapter === undefined ? `${root}/wiki` : `${root}/wiki/chapters`
-  let files = markdownFiles(await listDirectory(directory))
-  if (includePages && beforeChapter !== undefined) {
-    for (const kind of ["entities", "concepts"]) {
-      const folder = `${root}/wiki/${kind}`
-      if (await fileExists(folder)) files = files.concat(markdownFiles(await listDirectory(folder)))
-    }
-  }
+  const files = markdownFiles(await listDirectory(directory))
   return files.map(file => file.path)
 }
 
@@ -86,13 +80,13 @@ export interface ChapterScope {
   chapters: ReadonlyMap<number, string>
   /** 上一章草稿仅供读取正文，不能用来放行快照和派生设定。 */
   previousDraftPath?: string
-  /** 仅含全部来源章均可读的实体、概念页，以及此次校验的正文版本。 */
+  /** 兼容旧调用方；写作检索只读取章节，此映射始终为空。 */
   pages: ReadonlyMap<string, string>
 }
 
-export async function prepareSagChapterScope(projectPath: string, beforeChapter: number, signal?: AbortSignal, includePages = false) {
+export async function prepareSagChapterScope(projectPath: string, beforeChapter: number, signal?: AbortSignal) {
   signal?.throwIfAborted()
-  const files = await listSagFiles(projectPath, beforeChapter, includePages)
+  const files = await listSagFiles(projectPath, beforeChapter)
   signal?.throwIfAborted()
   const result = files.length
     ? await invoke<{ fingerprint: string; chapters: { path: string; chapterNumber: number }[]; previousDraftPath?: string; pages: Record<string, string> }>("sag_scope_fingerprint", { projectPath, files, beforeChapter })
@@ -103,7 +97,7 @@ export async function prepareSagChapterScope(projectPath: string, beforeChapter:
     fingerprint: result.fingerprint,
     previousDraftPath: result.previousDraftPath,
     chapters: new Map(result.chapters.map(ch => [ch.chapterNumber, ch.path])),
-    pages: new Map(Object.entries(result.pages).map(([path, hash]) => [normalizePath(path), hash])),
+    pages: new Map<string, string>(),
   }
 }
 

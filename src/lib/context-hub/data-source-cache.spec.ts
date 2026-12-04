@@ -121,15 +121,15 @@ describe("DataSourceCacheAdapter", () => {
     await harness.adapter.load(source, context, async () => "第2章章纲")
 
     expect(harness.storage.readArtifact).toHaveBeenCalledWith(
-      expect.stringMatching(/^data-source:chapterOutline:v4:/),
+      expect.stringMatching(/^data-source:chapterOutline:v5:/),
     )
     expect(harness.storage.writeArtifact).toHaveBeenCalledWith(
-      expect.stringMatching(/^data-source:chapterOutline:v4:/),
+      expect.stringMatching(/^data-source:chapterOutline:v5:/),
       expect.objectContaining({ sourceName: "chapterOutline", value: "第2章章纲" }),
     )
   })
 
-  it("ignores v2 outline strings and caches layered outlines with a v3 chapter key", async () => {
+  it("ignores v2 outline strings and caches layered outlines with the current chapter key", async () => {
     const harness = createHarness()
     const dependencyStamp = await harness.registry.getDependencyStamp(["outline"])
     harness.storage.readArtifact.mockImplementation(async (key) => key.startsWith("data-source:outline:v2:") ? {
@@ -142,9 +142,9 @@ describe("DataSourceCacheAdapter", () => {
 
     await expect(harness.adapter.load(source, context, directLoad)).resolves.toEqual(layered)
     expect(directLoad).toHaveBeenCalledOnce()
-    expect(harness.storage.readArtifact).toHaveBeenCalledWith(expect.stringMatching(/^data-source:outline:v4:/))
+    expect(harness.storage.readArtifact).toHaveBeenCalledWith(expect.stringMatching(/^data-source:outline:v5:/))
     expect(harness.storage.writeArtifact).toHaveBeenCalledWith(
-      expect.stringMatching(/^data-source:outline:v4:/),
+      expect.stringMatching(/^data-source:outline:v5:/),
       expect.objectContaining({ sourceName: "outline", scope: "chapter", value: layered }),
     )
   })

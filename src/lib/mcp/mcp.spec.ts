@@ -149,6 +149,9 @@ describe("MCP documents", () => {
       allowDraft: true,
     }, { ingestChapter: ingestChapter as never, ingestOutline: ingestOutline as never })).resolves.toContain("章节记忆提取完成")
     expect(ingestChapter).toHaveBeenLastCalledWith("/book", "/book/QM/chapters/第1章.md", undefined, undefined, undefined, { allowDraft: true })
+    ingestChapter.mockResolvedValueOnce({ snapshot: { chapterNumber: 1, validationWarnings: [{ type: "unverified_quote", message: "已跳过 2 条无法核验的记忆。" }] } })
+    await expect(extractProjectMemory({ projectPath: "/book", path: "/book/QM/chapters/第1章.md" },
+      { ingestChapter: ingestChapter as never, ingestOutline: ingestOutline as never })).resolves.toBe("章节记忆提取完成：第 1 章\n已跳过 2 条无法核验的记忆。")
   })
 
   it("renames by writing the new path and deleting the old file", async () => {

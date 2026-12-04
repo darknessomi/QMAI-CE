@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   buildPersonaChapterFacts,
+  rebuildPersonaMemoryFacts,
   mergeLiveLines,
   syncPersonaSkillChapterFacts,
   type PersonaChapterFactSource,
@@ -257,6 +258,30 @@ describe("syncPersonaSkillChapterFacts — 真实落盘", () => {
     )
 
     expect(io.files.get(沈砚Doc)).toBe("# 沈砚\n\n## 怎么说话\n\n句尾带吧。\n")
+  })
+
+  it("批量按来源替换已有档案的记忆、恢复较早状态并保护作者正文", async () => {
+    io.files.set(indexFile, JSON.stringify({ version: 1, skills: [meta(), meta({ id: "作者", characterName: "作者", editedByUser: true })] }))
+    io.files.set(docFile, "# 林清越\n\n## 怎么说话\n\n语速慢。\n")
+    const authored = `${project}/.qmai/persona-skills/作者/SKILL.md`
+    io.files.set(authored, "# 作者手写正文")
+    const early = source({ chapterNumber: 3, characterStateChanges: ["林清越：在车站"] })
+    const latest = source({ chapterNumber: 7, formatVersion: 2, characters: [], memories: [
+      { field: "characterStateChanges", subject: "林清越", text: "仍在船上", quote: "林清越仍在船上。" },
+      { field: "knowledgeChanges", subject: "林清越", text: "已知去向", quote: "他已知去向。" },
+      { field: "characterStateChanges", subject: "作者", text: "已到港", quote: "作者已到港。" },
+    ] })
+    await rebuildPersonaMemoryFacts(project, [early, latest])
+    expect(io.files.get(docFile)).toContain("第 7 章：仍在船上")
+    expect(io.files.get(docFile)).toContain("第 7 章：已知去向")
+    expect(io.files.get(authored)).toBe("# 作者手写正文")
+    const savedIndex = io.files.get(indexFile)
+    await rebuildPersonaMemoryFacts(project, [early, latest])
+    expect(io.files.get(indexFile)).toBe(savedIndex)
+    await rebuildPersonaMemoryFacts(project, [early, { ...latest, memories: [] }])
+    expect(io.files.get(docFile)).not.toContain("已知去向")
+    expect(io.files.get(docFile)).toContain("第 3 章：在车站")
+    expect(io.files.get(docFile)).toContain("语速慢。")
   })
 
   it("重复同步同一章不会堆重复行", async () => {

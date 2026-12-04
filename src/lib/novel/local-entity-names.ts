@@ -1,8 +1,12 @@
-import { listDirectory } from "@/commands/fs"
+import { listDirectory, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import type { FileNode } from "@/types/wiki"
 
-const ENTITY_DIRS = ["wiki/entities", "wiki/characters", "wiki/concepts"] as const
+import { getPersonaProjectionId } from "./persona-projection"
+import { loadPersonaSkillIndex } from "./persona-skill-store"
+import { isWritingPersona } from "./persona-skill-types"
+
+const AUTHOR_DIRS = ["wiki/characters", "wiki/outlines/人物小传", "wiki/outlines/设定", "wiki/settings"] as const
 const MIN_NAME_LENGTH = 2
 
 function flattenMarkdownFiles(nodes: readonly FileNode[]): FileNode[] {
@@ -20,17 +24,27 @@ function flattenMarkdownFiles(nodes: readonly FileNode[]): FileNode[] {
 }
 
 /**
- * 列出本地实体相关目录下的 .md 文件名（去扩展名），不读正文。
+ * 写作候选名只取作者资料。旧自动档案投影可能仍留在人物小传目录。
  */
 export async function listLocalEntityNames(projectPath: string): Promise<string[]> {
   const pp = normalizePath(projectPath)
   const names = new Set<string>()
 
+  let legacyIds: Promise<Set<string>> | undefined
   await Promise.all(
-    ENTITY_DIRS.map(async (relativeDir) => {
+    AUTHOR_DIRS.map(async (relativeDir) => {
       try {
         const nodes = await listDirectory(`${pp}/${relativeDir}`)
         for (const file of flattenMarkdownFiles(nodes)) {
+          if (relativeDir === "wiki/outlines/人物小传") {
+            const content = await readFile(file.path).catch(() => null)
+            if (content === null) continue
+            const id = getPersonaProjectionId(content)
+            if (id) {
+              legacyIds ??= loadPersonaSkillIndex(pp).then(index => new Set(index.skills.filter(meta => !isWritingPersona(meta)).map(meta => meta.id)))
+              if ((await legacyIds).has(id)) continue
+            }
+          }
           const name = file.name.replace(/\.md$/i, "").trim()
           if (name.length >= MIN_NAME_LENGTH) names.add(name)
         }

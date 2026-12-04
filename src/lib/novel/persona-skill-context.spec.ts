@@ -53,7 +53,7 @@ function meta(overrides: Partial<PersonaSkillMeta> & { characterName: string }):
     editedByUser: false,
     hasResearch: false,
     updatedAt: "2026-10-10T00:00:00.000Z",
-    origin: "auto", outlineRefs: [], asOfChapter: null,
+    origin: "manual", outlineRefs: [], asOfChapter: null,
     ...overrides,
   }
 }
@@ -191,6 +191,16 @@ describe("renderPersonaSkillBlock", () => {
 
 describe("buildPersonaSkillContext", () => {
   beforeEach(() => io.files.clear())
+
+  it("旧自动档案的姓名和别名均不会引出演技或投影，作者大纲指定的人物仍可使用", async () => {
+    seed([meta({ characterName: "长者", origin: "auto", aliases: ["金日成"] }),
+      meta({ characterName: "赖莎", origin: "auto", outlineRefs: ["人物小传/赖莎.md"] })],
+    { 长者: doc({ 怎么说话: "错误资料" }), 赖莎: doc(majorFields) })
+    const context = await buildPersonaSkillContext(project, "金日成、长者和赖莎")
+    expect(context.skills).toContain("赖莎")
+    expect(context.skills).not.toMatch(/错误资料|长者|金日成/)
+    expect(context.profileFacts.get("长者")).toBe("")
+  })
 
   it("没有 index.json 时返回空串", async () => {
     expect((await buildPersonaSkillContext(project, "林清越出场了")).skills).toBe("")

@@ -22,6 +22,10 @@ const READER_KNOW_RE = /^读者知道[了了]?(.+)$/
 const KNOW_RE = /^(.+?)知道[了了]?(.+)$/
 const EXTRA_KNOW_RES = [/^(.+?)得知[了了]?(.+)$/, /^(.+?)察觉到?(.+)$/, /^(.+?)意识到(.+)$/]
 
+export function cognitionPolarity(text: string): "doesNotKnow" | "knows" {
+  return /不知道|不知情|尚不知|未获悉|仍不知|无从得知|未被告知|并不知/u.test(text) ? "doesNotKnow" : "knows"
+}
+
 export function emptyCognitionState(): CognitionState {
   return {
     characters: [],
@@ -38,6 +42,16 @@ export function mergeCognitionFromSnapshot(
     characters: current.characters.map(c => ({ ...c, knows: [...c.knows], doesNotKnow: [...c.doesNotKnow] })),
     readerKnows: [...current.readerKnows],
     lastUpdatedChapter: Math.max(current.lastUpdatedChapter, snapshot.chapterNumber),
+  }
+
+  if (snapshot.formatVersion === 2) {
+    for (const memory of snapshot.memories ?? []) {
+      if (memory.field !== "knowledgeChanges" || !memory.subject || !memory.quote) continue
+      const field = cognitionPolarity(memory.text)
+      const values = memory.subject === "读者" && field === "knows" ? next.readerKnows : ensureCharacter(next, memory.subject)[field]
+      if (!values.includes(memory.text)) values.push(memory.text)
+    }
+    return next
   }
 
   for (const change of snapshot.knowledgeChanges) {

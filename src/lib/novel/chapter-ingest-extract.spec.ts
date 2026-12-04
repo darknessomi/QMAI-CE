@@ -31,10 +31,10 @@ describe("chapter extract prompt", () => {
 
   it("asks for compact JSON without graphNodes or verbose field comments", () => {
     const prompt = buildChapterExtractUserPrompt(12, "正文")
-    expect(prompt).toContain('"chapterId": "chapter-12"')
-    expect(prompt).toContain("characterDetails")
-    expect(prompt).toContain("graphEdges")
-    expect(prompt).toContain(GRAPH_EDGE_RELATION_LABELS)
+    expect(prompt).toContain("第12章")
+    expect(prompt).not.toContain("characterDetails")
+    expect(prompt).not.toContain("graphEdges")
+    expect(prompt).toContain("quote")
     expect(prompt).not.toContain("graphNodes")
     expect(prompt).not.toContain("弧光变化（本章中该人物的成长或变化）")
     expect(prompt.length).toBeLessThan(LEGACY_CHAPTER_EXTRACT_SCHEMA_CHARS + "正文".length)
@@ -46,30 +46,17 @@ describe("chapter extract prompt", () => {
     expect(buildChapterExtractUserPrompt(1, body)).not.toContain("甲".repeat(CHAPTER_BODY_EXCERPT_MAX_CHARS + 1))
   })
 
-  /*
-   * 物品此前只写了 `"items": []` 一行、零指导，于是提取质量随机：模型可能只收关键道具，
-   * 也可能把「一杯茶」当物品收进来。分类要求把这件事说清楚了，这里钉住它别被删回去。
-   */
-  it("要求为每件物品给出四分类，并说明「有无意义」的判定口径", () => {
+  it("道具只随影响后文的记忆记录", () => {
     const prompt = buildChapterExtractUserPrompt(12, "正文")
-    expect(prompt).toContain("itemCategories")
-    // 四个分类标签都要在提示词里出现，模型才知道可选值
-    for (const label of ["主角使用", "配角使用", "反派使用", "没有意义"]) {
-      expect(prompt, `提取提示词应包含分类「${label}」`).toContain(label)
-    }
-    // 键必须与 items 一一对应，否则分类会挂到不存在的物品上
-    expect(prompt).toContain("一一对应")
-    // 判定口径是「有没有故事作用」，不是「贵不贵重」——
-    // 这一点很关键：否则模型会把凡尔赛的茶具当重要道具、把祖传钥匙当闲笔。
-    expect(prompt).toContain("故事作用")
+    expect(prompt).not.toContain("itemCategories")
+    expect(prompt).toContain("holder")
+    expect(prompt).toContain("随手使用的物品略去")
   })
 
-  it("把已建立设定喂给提取，但明确要求不要在输出里复述", () => {
-    const prompt = buildChapterExtractUserPrompt(12, "正文", "已建立的角色定位：萧炎（主角）")
-    expect(prompt).toContain("已建立的设定")
+  it("已建立事实用于消歧，原文依据限本段", () => {
+    const prompt = buildChapterExtractUserPrompt(12, "正文", "萧炎（主角）")
     expect(prompt).toContain("萧炎（主角）")
-    // 不复述：否则这些内容会一路污染快照 JSON（summary/events 里混进名册）
-    expect(prompt).toContain("不要在输出里复述")
+    expect(prompt).toContain("本段连续原文")
   })
 
   it("没有已建立设定时提示词与改造前逐字节相同（老项目与新项目行为一致）", () => {

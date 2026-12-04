@@ -1,6 +1,5 @@
 /**
  * Persistent serial queue for foreshadowing cleanup operations.
- * Mirrors dedup-queue.ts.
  */
 import { readFile, writeFile, fileExists } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"

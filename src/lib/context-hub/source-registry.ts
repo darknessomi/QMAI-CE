@@ -67,7 +67,7 @@ export async function scanProjectContextFiles(
 ): Promise<FileNode[]> {
   const roots = await Promise.all([
     safeList(projectPath, { maxDepth: 1 }, io),
-    safeList(`${projectPath}/wiki`, { maxDepth: 30 }, io),
+    safeList(`${projectPath}/wiki`, { maxDepth: 30, skipEntityDirectories: true }, io),
     safeList(`${projectPath}/.qmai/novel`, { includeHidden: true, maxDepth: 30 }, io),
     safeList(`${projectPath}/.qmai`, { includeHidden: true, maxDepth: 1 }, io),
     safeList(`${projectPath}/.qmai/persona-skills`, { maxDepth: 1 }, io)

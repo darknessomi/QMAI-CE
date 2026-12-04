@@ -1,3 +1,4 @@
+import { parseChineseNumber } from "./chapter-utils"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 /** 格式化章节标签：负数章节号（大纲快照）使用章节标题，正数使用"第N章" */
@@ -58,15 +59,101 @@ export async function runFactCheck(
     results.push(...checkOrgFlip(prev, curr))
     results.push(...checkTimelineConflict(prev, curr))
     results.push(...checkSettingConflict(prev, curr))
-    results.push(...checkRelationshipReversal(prev, curr))
+    if (prev.formatVersion !== 2 && curr.formatVersion !== 2) results.push(...checkRelationshipReversal(prev, curr))
     results.push(...checkCausalityBreak(prev, curr))
   }
 
+  results.push(...checkRecordedChanges(sorted))
   return {
     results,
     checkedChapterCount: sorted.length,
     ruleEngineTime: Date.now() - startTime,
   }
+}
+
+interface Observation {
+  subject: string
+  property: string
+  value: string
+  evidence: string
+  modern: boolean
+  chapter: number
+  type: FactCheckResult["type"]
+}
+
+// 模型有时把规格保存在引文中，未填可选的 attribute/value。仅接受与主体名紧连的量词。
+function quotedSpecifications(subject: string, quote: string): Array<[string, string]> {
+  const measures: Array<[string, string]> = []
+  for (const m of quote.matchAll(/([0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十]+)\s*(万吨|吨|千克|公斤|毫米|厘米|千米|公里|米|兆瓦|千瓦)(?:级|重|的)*([\p{Script=Han}A-Za-z]{2,40})/gu)) {
+    const number = /^[0-9]/.test(m[1]) ? Number(m[1]) : parseChineseNumber(m[1])
+    if (number === null) continue
+    for (let i = 0; i < subject.length - 1; i++) {
+      if (!m[3].startsWith(subject.slice(i))) continue
+      measures.push([m[2], `${number}${m[2]}`])
+      break
+    }
+  }
+  return measures
+}
+
+// 同一来源可能写全称或简称。只为规格差异提出核对，同前缀、长后缀、唯一匹配也不能成为合并身份的依据。
+function similarQualifiedSubject(a: string, b: string): boolean {
+  return a.length >= 5 && b.length >= 5 && a.slice(0, 2) === b.slice(0, 2) && a.slice(-4) === b.slice(-4)
+}
+
+function explainsTransition(type: FactCheckResult["type"], quote: string, newValue: string): boolean {
+  if (/尚未|并未|拟于|计划|可能/u.test(quote)) return false
+  if (type === "relationship_reversal") return /正式结盟|达成和解|彻底决裂|解除同盟|宣告决裂/u.test(quote)
+  if (!quote.includes(newValue)) return false
+  if (type === "org_flip") return /接任|继任|任命|接替|交接/u.test(quote)
+  return type === "item_holder_change" && /交给|交还|转交|归还|移交/u.test(quote)
+}
+
+function checkRecordedChanges(snapshots: ChapterSnapshot[]): FactCheckResult[] {
+  if (!snapshots.some(s => s.formatVersion === 2)) return []
+  const last = new Map<string, Observation>()
+  const results: FactCheckResult[] = []
+  for (const s of snapshots) {
+    if (s.chapterNumber <= 0 || s.sourceType === "outline" || s.isHistorical) continue
+    const observe = (subject: string, property: string, value: string, evidence: string, type: Observation["type"]) => {
+      const key = JSON.stringify([subject.trim(), property.trim()])
+      let previous = last.get(key)
+      if (!previous && property.startsWith("规格（")) {
+        const candidates = [...last.values()].filter(o => o.property === property && similarQualifiedSubject(o.subject, subject))
+        if (candidates.length === 1) previous = candidates[0]
+      }
+      const modern = s.formatVersion === 2
+      if (previous && previous.chapter !== s.chapterNumber && (previous.modern || modern) && previous.value !== value && !explainsTransition(type, evidence, value)) {
+        results.push({
+          type, severity: "medium", confidence: 0.8,
+          message: `${subject}${previous.subject === subject ? "" : `（与「${previous.subject}」名称相近）`}的${property}从「${previous.value}」变为「${value}」，请核对两处来源。`,
+          evidenceA: `第${previous.chapter}章：${previous.evidence}`, evidenceB: `第${s.chapterNumber}章：${evidence}`,
+          chapters: [previous.chapter, s.chapterNumber], suggestion: "核对是否为有依据的变更、不同对象或设定冲突。",
+        })
+      }
+      last.set(key, { subject, property, value, evidence, type, chapter: s.chapterNumber, modern })
+    }
+    if (s.formatVersion === 2) {
+      for (const m of s.memories ?? []) {
+        if (!m.subject || !m.quote || /身份存疑|尚不确定|未证实|疑似/.test(m.text)) continue
+        if (m.holder) observe(m.subject, "持有者", m.holder, m.quote, "item_holder_change")
+        if (m.leader) observe(m.subject, "负责人", m.leader, m.quote, "org_flip")
+        if (m.target && m.relation) observe(m.subject, `与${m.target}的关系`, m.relation, m.quote, "relationship_reversal")
+        if (m.attribute && m.value) observe(m.subject, m.attribute, m.value, m.quote, "setting_conflict")
+        for (const [unit, value] of quotedSpecifications(m.subject, m.quote)) {
+          observe(m.subject, `规格（${unit}）`, value, m.quote, "setting_conflict")
+        }
+      }
+    } else {
+      for (const [name, value] of extractItemHolders(s)) observe(name, "持有者", value, `旧快照记载「${name}」由${value}持有`, "item_holder_change")
+      for (const [name, value] of extractOrgLeaders(s)) observe(name, "负责人", value, `旧快照记载「${name}」由${value}负责`, "org_flip")
+      for (const [names, value] of parseRelationships(s.relationshipChanges)) {
+        const pair = names.split(/与|和|→|—|-/u)
+        if (pair.length === 2) observe(pair[0], `与${pair[1]}的关系`, value, `旧快照记载「${names}：${value}」`, "relationship_reversal")
+      }
+    }
+  }
+  return results
 }
 
 function checkCharacterJump(

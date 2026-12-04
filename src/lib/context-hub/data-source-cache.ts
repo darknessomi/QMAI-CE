@@ -91,15 +91,15 @@ const CHAPTER_SCOPED_SOURCES = new Set([
 // Bump only the affected data source when its extraction semantics change.
 // This prevents a previously cached wrong-chapter outline from surviving the fix.
 const SOURCE_CACHE_VERSIONS: Partial<Record<string, number>> = {
-  writingStyle: 3,
-  cognitionText: 2,
-  outline: 4,
-  chapterOutline: 4,
-  volumeContext: 2,
+  writingStyle: 4,
+  cognitionText: 3,
+  outline: 5,
+  chapterOutline: 5,
+  volumeContext: 3,
   // 速记缓存保留候选小传来源，组包时再与当前人物档案合并。
-  sectionBriefing: 7,
-  graphSearchResults: 3,
-  searchResults: 2,
+  sectionBriefing: 9,
+  graphSearchResults: 5,
+  searchResults: 3,
   snapshots: 2,
   retrieval: 2,
   fallbackCharacterStates: 2,
@@ -108,8 +108,8 @@ const SOURCE_CACHE_VERSIONS: Partial<Record<string, number>> = {
   recentChapterContents: 2,
   fallbackPreviousEnding: 1,
   fallbackRecentSummaries: 1,
-  relatedSettings: 2,
-  canonRules: 2,
+  relatedSettings: 3,
+  canonRules: 3,
 }
 
 function canonicalize(value: unknown): unknown {

@@ -184,6 +184,14 @@ export interface PersonaSkillMeta {
    * 适合已经定稿、不希望 AI 再动的角色。
    */
   autoUpdate?: boolean
+  /** 本档案动态字段中由新版章节记忆维护的来源章。 */
+  memoryFactChapters?: number[]
+}
+
+/** 旧版从正文全自动建立的独立档案不参与写作匹配。 */
+export function isWritingPersona(meta: PersonaSkillMeta): boolean {
+  return meta.origin === "manual" || meta.pinned || meta.editedByUser || meta.hasResearch
+    || !!meta.manualStatus || meta.autoUpdate === false || !!meta.outlineRefs?.length
 }
 
 export interface PersonaSkillIndex {

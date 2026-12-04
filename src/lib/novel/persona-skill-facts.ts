@@ -20,20 +20,24 @@ import {
   loadPersonaSkillIndexStrict,
   personaSkillLockKey,
   readPersonaSkillDocument,
+  readPersonaSkillDocumentForUpdate,
   savePersonaSkillIndex,
   withPersonaSkillLock,
   writePersonaSkillDocument,
 } from "./persona-skill-store"
 import { applyPersonaProfileEdits, splitPersonaSkillDocument } from "./persona-skill-profile"
+import type { ChapterMemory } from "./chapter-memory-records"
 import { projectPersonaToOutline } from "./persona-projection-writer"
 import { loadMemoryCleanupPolicy, memoryRemovalKey } from "./memory-cleanup-policy"
 import {
   PERSONA_LIVE_SECTION_LIMITS,
-  type PersonaSkillIndex,
+  type PersonaSkillIndex, type PersonaSkillMeta,
 } from "./persona-skill-types"
 
 /** 只依赖快照里本模块真正读的字段：避免为了一个类型把整条摄取管线拖进来。 */
 export interface PersonaChapterFactSource {
+  formatVersion?: 2
+  memories?: ChapterMemory[]
   chapterNumber: number
   characters: string[]
   characterAliases?: Record<string, string[]>
@@ -153,6 +157,19 @@ export function buildPersonaChapterFacts(
 ): PersonaChapterFacts {
   const names = namesOf(characterName, aliases)
   const chapter = source.chapterNumber
+
+  if (source.formatVersion === 2) {
+    const own = (source.memories ?? []).filter((m) => m.subject && (names.includes(m.subject) || (m.alias && names.includes(m.alias))))
+    const states = own.filter((m) => m.field === "characterStateChanges").map((m) => m.text)
+    const cognition = own.filter((m) => m.field === "knowledgeChanges").map((m) => `第 ${chapter} 章：${m.text}`)
+    const relations = own.filter((m) => m.field === "relationshipChanges")
+    return {
+      currentState: states.length ? `第 ${chapter} 章：${states.join("；")}` : "",
+      cognition, organizations: [],
+      relations: relations.map((m) => `第 ${chapter} 章：${m.text}`),
+      relationNetwork: relations.flatMap((m) => m.target && m.relation ? [`${m.target}：${m.relation}`] : []),
+    }
+  }
 
   // 当前状态：本章变化优先，其次补身份 / 阵营 / 目标 / 弧光（让「状态」不只是一个词）。
   const stateChanges: string[] = []
@@ -297,6 +314,8 @@ export async function syncPersonaSkillChapterFacts(
   projectPath: string,
   source: PersonaChapterFactSource,
 ): Promise<string[]> {
+  // 新版快照在整批记忆提交后统一投影，旧版显式人物学习仍走原流程。
+  if (source.formatVersion === 2) return []
   const updated: string[] = []
   try {
     await withPersonaSkillLock(personaSkillLockKey(projectPath), async () => {
@@ -333,7 +352,8 @@ export async function syncPersonaSkillChapterFacts(
         const fields: Record<string, string> = { ...parsed.fields }
 
         // 当前状态是快照：本章有内容才覆盖，没提到就保留上一章的值。
-        if (facts.currentState.trim()) fields["当前状态"] = facts.currentState
+        const previousStateChapter = Number(fields["当前状态"]?.match(/^第\s*(\d+)\s*章/)?.[1] ?? 0)
+        if (facts.currentState.trim() && source.chapterNumber >= previousStateChapter) fields["当前状态"] = facts.currentState
         fields["出场组织"] = mergeLiveLines(
           parsed.fields["出场组织"] ?? "",
           facts.organizations,
@@ -380,4 +400,115 @@ export async function syncPersonaSkillChapterFacts(
     return []
   }
   return updated
+}
+
+/** 所有来源已按读取权限筛过。整批共用人物索引，单个档案最多写一次。 */
+export async function rebuildPersonaMemoryFacts(project: string, sources: PersonaChapterFactSource[]): Promise<void> {
+  await withPersonaSkillLock(personaSkillLockKey(project), () => rebuildPersonaMemoryFactsUnlocked(project, sources))
+}
+
+export async function rebuildPersonaMemoryFactsUnlocked(project: string, sources: PersonaChapterFactSource[]): Promise<void> {
+  const index = await loadPersonaSkillIndexStrict(project)
+  if (!index?.skills.length) return
+  const skills = index.skills
+  const rows = new Map<string, Map<number, ChapterMemory[]>>()
+  const identities = new Map<string, PersonaSkillMeta | undefined>()
+  function resolve(subject: string, alias?: string) {
+    const key = JSON.stringify([subject, alias])
+    if (!identities.has(key)) identities.set(key, findPersonaByName(skills, subject, alias ? [alias] : []))
+    return identities.get(key)
+  }
+  for (const source of sources.filter(s => s.formatVersion === 2).sort((a, b) => a.chapterNumber - b.chapterNumber)) {
+    for (const m of source.memories ?? []) {
+      if (!m.subject || !["knowledgeChanges", "relationshipChanges", "characterStateChanges"].includes(m.field)) continue
+      const owner = resolve(m.subject, m.alias)
+      if (!owner) continue
+      const chapters = rows.get(owner.id) ?? new Map<number, ChapterMemory[]>()
+      const records = chapters.get(source.chapterNumber) ?? []
+      records.push(m)
+      chapters.set(source.chapterNumber, records)
+      rows.set(owner.id, chapters)
+    }
+  }
+
+  const affected = new Set(skills.filter(meta => rows.has(meta.id) || meta.memoryFactChapters?.length).map(meta => meta.id))
+  if (!affected.size) return
+  const legacyByPerson = new Map<string, PersonaChapterFactSource[]>()
+  for (const source of sources) {
+    if (source.formatVersion === 2) continue
+    const owners = new Set(source.characters.map(name => resolve(name)?.id))
+    for (const id of owners) {
+      if (!id || !affected.has(id)) continue
+      const chapters = legacyByPerson.get(id) ?? []
+      chapters.push(source)
+      legacyByPerson.set(id, chapters)
+    }
+  }
+
+  let changed = false
+  for (const meta of index.skills) {
+    if (meta.editedByUser || meta.origin === "manual" || meta.autoUpdate === false) continue
+    const previous = meta.memoryFactChapters ?? []
+    const chapters = rows.get(meta.id)
+    if (!previous.length && !chapters) continue
+    const numbers = [...(chapters?.keys() ?? [])]
+    const replacing = new Set([...previous, ...numbers])
+    const document = await readPersonaSkillDocumentForUpdate(project, meta.id)
+    if (!document.trim()) continue
+    const { fields } = splitPersonaSkillDocument(document)
+    const keep = (line: string) => !replacing.has(Number(line.match(/^\s*(?:[-*]\s*)?第\s*(\d+)\s*章[：:]/u)?.[1]))
+    const withoutReplaced = (field: string) => (fields[field] ?? "").split("\n").filter(keep).join("\n")
+    const cognition: string[] = [], relations: string[] = []
+    let latestState = "", latestChapter = 0
+    for (const [number, records] of chapters ?? []) {
+      const state = records.filter(m => m.field === "characterStateChanges").map(m => m.text)
+      if (state.length) {
+        latestChapter = number
+        latestState = `第 ${number} 章：${state.join("；")}`
+      }
+      for (const m of records) {
+        if (m.field === "knowledgeChanges") cognition.push(`第 ${number} 章：${m.text}`)
+        if (m.field === "relationshipChanges") relations.push(`第 ${number} 章：${m.text}`)
+      }
+    }
+    const legacySources = legacyByPerson.get(meta.id) ?? []
+    for (const source of legacySources) {
+      if (!replacing.has(source.chapterNumber)) continue
+      const restored = buildPersonaChapterFacts(source, meta.characterName, meta.aliases)
+      cognition.push(...restored.cognition)
+      relations.push(...restored.relations)
+    }
+    const oldState = fields["当前状态"] ?? ""
+    const oldNumber = Number(oldState.match(/^第\s*(\d+)\s*章[：:]/u)?.[1])
+    let currentState = oldState
+    if (!oldState || replacing.has(oldNumber) || oldNumber <= latestChapter) {
+      currentState = latestState
+      // 撤去最新状态时，回到较早的可信状态；恢复旧快照同样使用其来源。
+      if (replacing.has(oldNumber)) {
+        for (const source of legacySources) {
+          if (source.chapterNumber < latestChapter) continue
+          const state = buildPersonaChapterFacts(source, meta.characterName, meta.aliases).currentState
+          if (state) {
+            latestChapter = source.chapterNumber
+            currentState = state
+          }
+        }
+      }
+    }
+    const updates = {
+      当前状态: currentState,
+      认知变化: mergeLiveLines(withoutReplaced("认知变化"), cognition, PERSONA_LIVE_SECTION_LIMITS.认知变化),
+      关系变化: mergeLiveLines(withoutReplaced("关系变化"), relations, PERSONA_LIVE_SECTION_LIMITS.关系变化),
+    }
+    if (Object.entries(updates).some(([key, text]) => text !== (fields[key] ?? ""))) {
+      await writePersonaSkillDocument(project, meta.id, applyPersonaProfileEdits(document, updates))
+      meta.skillRevision++
+      changed = true
+    }
+    if (previous.join(",") !== numbers.join(",")) {
+      meta.memoryFactChapters = numbers
+      changed = true
+    }
+  }
+  if (changed) await savePersonaSkillIndex(project, index)
 }

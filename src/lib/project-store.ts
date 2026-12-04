@@ -2,9 +2,8 @@ import { getStore } from "@/lib/web-store"
 import { loadModelConfigsEncrypted, saveModelConfigsEncrypted } from "@/lib/local-secret"
 import { normalizeUiTestSkin, readUiTestSkin, writeUiTestSkin, type UiTestSkin } from "@/lib/ui-test"
 import type { WikiProject } from "@/types/wiki"
-import type { LlmConfig, SearchApiConfig, OutputLanguage, ProviderConfigs, ProxyConfig, SourceWatchConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, SearchApiConfig, OutputLanguage, ProviderConfigs, ProxyConfig, NovelConfig } from "@/stores/wiki-store"
 import { DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
-import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import {
   clampBodyFontPx,
   clampBodyLineHeight,
@@ -514,8 +513,6 @@ export async function saveMcpSettings(settings: McpSettings): Promise<void> {
 
 const OUTPUT_LANGUAGE_KEY = "outputLanguage"
 const PROJECT_OUTPUT_LANGUAGE_KEY = "projectOutputLanguages"
-const PROJECT_FILE_SYNC_KEY = "projectFileSyncEnabled"
-const SOURCE_WATCH_CONFIG_KEY = "sourceWatchConfig"
 
 export async function saveOutputLanguage(lang: OutputLanguage, projectId?: string): Promise<void> {
   const store = await getStore()
@@ -526,18 +523,6 @@ export async function saveOutputLanguage(lang: OutputLanguage, projectId?: strin
   await store.set(OUTPUT_LANGUAGE_KEY, lang)
 }
 
-async function loadProjectFileSyncEnabled(projectId?: string): Promise<boolean> {
-  const store = await getStore()
-  const settings = await store.get<Record<string, boolean>>(PROJECT_FILE_SYNC_KEY)
-  if (projectId && settings && typeof settings[projectId] === "boolean") {
-    return settings[projectId]
-  }
-  if (settings && typeof settings.default === "boolean") {
-    return settings.default
-  }
-  return true
-}
-
 // 项目文件由两版共用。只替换 CE 管理的字段，让原版能继续读自己的设置。
 async function writeProjectConfig(path: string, fields: object): Promise<void> {
   const existing = await fileExists(path) ? JSON.parse(await readFile(path)) : {}
@@ -545,66 +530,6 @@ async function writeProjectConfig(path: string, fields: object): Promise<void> {
     throw new Error("项目配置格式无效，已保留原文件。")
   }
   await writeFileAtomic(path, JSON.stringify({ ...existing, ...fields }, null, 2))
-}
-
-const SOURCE_WATCH_CONFIG_FILE = ".qmai/source-watch-config.json"
-
-function sourceWatchConfigFilePath(projectPath: string): string {
-  return `${normalizePath(projectPath)}/${SOURCE_WATCH_CONFIG_FILE}`
-}
-
-export async function saveSourceWatchConfig(config: SourceWatchConfig, projectId?: string, projectPath?: string): Promise<void> {
-  const store = await getStore()
-  const normalized = normalizeSourceWatchConfig(config)
-  const existing = (await store.get<Record<string, SourceWatchConfig>>(SOURCE_WATCH_CONFIG_KEY)) ?? {}
-  await store.set(SOURCE_WATCH_CONFIG_KEY, {
-    ...existing,
-    [projectId ?? "default"]: normalized,
-  })
-  await store.save()
-  if (projectPath) {
-    try {
-      await writeProjectConfig(sourceWatchConfigFilePath(projectPath), normalized)
-    } catch {
-      // non-critical
-    }
-  }
-}
-
-export async function loadSourceWatchConfig(projectId?: string, projectPath?: string): Promise<SourceWatchConfig> {
-  if (projectPath) {
-    try {
-      const filePath = sourceWatchConfigFilePath(projectPath)
-      if (await fileExists(filePath)) {
-        const raw = await readFile(filePath)
-        const config = JSON.parse(raw)
-        return normalizeSourceWatchConfig(config)
-      }
-    } catch {
-      // fall through to global store
-    }
-  }
-  const store = await getStore()
-  const settings = await store.get<Record<string, SourceWatchConfig>>(SOURCE_WATCH_CONFIG_KEY)
-  let config: SourceWatchConfig | undefined
-  if (projectId && settings?.[projectId]) {
-    config = normalizeSourceWatchConfig(settings[projectId])
-  }
-  if (!config && settings?.default) {
-    config = normalizeSourceWatchConfig(settings.default)
-  }
-  if (!config) {
-    const legacyEnabled = await loadProjectFileSyncEnabled(projectId)
-    config = normalizeSourceWatchConfig({ enabled: legacyEnabled })
-  }
-  if (config && projectPath) {
-    try {
-      await writeProjectConfig(sourceWatchConfigFilePath(projectPath), config)
-    } catch {
-      // non-critical migration
-    }
-  }
-  return config
 }
 
 const NOVEL_MODE_KEY = "novelMode"

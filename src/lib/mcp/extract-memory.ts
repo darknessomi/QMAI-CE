@@ -1,5 +1,6 @@
 import { readFile } from "@/commands/fs"
 import { isAiExcludedContent } from "@/lib/novel/ai-exclude"
+import { unverifiedQuoteMessages } from "@/lib/novel/chapter-memory-records"
 import { ingestChapter, ingestOutline } from "@/lib/novel/chapter-ingest"
 import { requireProjectDocument } from "./paths"
 
@@ -41,5 +42,5 @@ export async function extractProjectMemory(input: {
   if (!result.snapshot) {
     throw new Error(`章节记忆提取失败：${result.error ?? result.failReason ?? "未知错误"}`)
   }
-  return `章节记忆提取完成：第 ${result.snapshot.chapterNumber} 章`
+  return [`章节记忆提取完成：第 ${result.snapshot.chapterNumber} 章`, ...unverifiedQuoteMessages(result.snapshot.validationWarnings)].join("\n")
 }

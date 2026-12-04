@@ -7,7 +7,6 @@ import {
   createEmptyProjectPathIndex,
   type ProjectPathIndex,
 } from "@/lib/wiki-page-resolver"
-import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import type { LintResult } from "@/lib/lint"
 import type { NovelReviewResult } from "@/lib/novel/review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/dimension-review-adapter"
@@ -270,23 +269,6 @@ interface ProxyConfig {
   bypassLocal: boolean
 }
 
-interface ScheduledImportConfig {
-  enabled: boolean
-  path: string // 监控目录的相对路径（相对于项目根目录），空字符串表示使用默认的 "raw"
-  interval: number // 扫描间隔（分钟）
-  lastScan: number | null // 上次扫描时间戳
-}
-
-interface SourceWatchConfig {
-  enabled: boolean
-  autoIngest: boolean
-  includeExtensions: string[]
-  excludeExtensions: string[]
-  excludeDirs: string[]
-  excludeGlobs: string[]
-  maxFileSizeMb: number
-}
-
 export interface NovelConfig {
   recentSummaryWindow: number
   searchTopK: number
@@ -298,7 +280,7 @@ export interface NovelConfig {
   writingWebSearchEnabled: boolean
   /** 审稿（含六维审查）使用的 reasoning 档位。下调可省审稿推理 Token，但连贯性把关会变弱（默认 high）。 */
   reviewReasoningEffort: "low" | "medium" | "high"
-  /** 默认模型（工作流）：审稿、记忆提取、资料去重等。空字符串表示跟随 AI 会话模型。 */
+  /** 默认模型（工作流）：审稿、记忆提取等。空字符串表示跟随 AI 会话模型。 */
   defaultLlmModel: string
   reviewModel: string
   extractModel: string
@@ -573,7 +555,7 @@ interface WikiState {
   aiChatReasoningDepth: ReasoningDepth
   /** Thinking depth for the outline chat model; applies to generation turns only. */
   aiOutlineReasoningDepth: ReasoningDepth
-  /** 默认模型（工作流）：导入队列、资料去重等。章节/大纲记忆摄取见 novelConfig.extractModel */
+  /** 工作流默认模型。章节和大纲记忆提取可由 novelConfig.extractModel 单独指定 */
   defaultLlmModel: string
   /** Per-provider-preset stored overrides (API key, model, endpoint, …). */
   providerConfigs: ProviderConfigs
@@ -584,8 +566,6 @@ interface WikiState {
   jevConfigLoadError: string | null
   outputLanguage: OutputLanguage
   proxyConfig: ProxyConfig
-  scheduledImportConfig: ScheduledImportConfig
-  sourceWatchConfig: SourceWatchConfig
   novelMode: boolean
   chatEditModeEnabled: boolean
   aiWorkflowMode: AiWorkflowMode
@@ -657,8 +637,6 @@ interface WikiState {
   setSearchApiConfig: (config: SearchApiConfig) => void
   setOutputLanguage: (lang: OutputLanguage) => void
   setProxyConfig: (config: ProxyConfig) => void
-  setScheduledImportConfig: (config: ScheduledImportConfig) => void
-  setSourceWatchConfig: (sourceWatchConfig: SourceWatchConfig) => void
   setNovelMode: (novelMode: boolean) => void
   setChatEditModeEnabled: (enabled: boolean) => void
   setAiWorkflowMode: (mode: AiWorkflowMode) => void
@@ -856,15 +834,6 @@ export const useWikiStore = create<WikiState>((set, get) => ({
     bypassLocal: true,
   },
 
-  scheduledImportConfig: {
-    enabled: false,
-    path: "",
-    interval: 60,
-    lastScan: null,
-  },
-
-  sourceWatchConfig: DEFAULT_SOURCE_WATCH_CONFIG,
-
   novelMode: true,
   chatEditModeEnabled: false,
   aiWorkflowMode: DEFAULT_AI_WORKFLOW_MODE,
@@ -913,8 +882,6 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setSearchApiConfig: (searchApiConfig) => set({ searchApiConfig }),
   setOutputLanguage: (outputLanguage) => set({ outputLanguage }),
   setProxyConfig: (proxyConfig) => set({ proxyConfig }),
-  setScheduledImportConfig: (scheduledImportConfig) => set({ scheduledImportConfig }),
-  setSourceWatchConfig: (sourceWatchConfig) => set({ sourceWatchConfig }),
   setNovelMode: (novelMode) => set({ novelMode }),
   setChatEditModeEnabled: (chatEditModeEnabled) => set({ chatEditModeEnabled }),
   setAiWorkflowMode: (aiWorkflowMode) =>
@@ -1015,4 +982,4 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   bumpDataVersion: () => set((state) => ({ dataVersion: state.dataVersion + 1 })),
 }))
 
-export type { WikiState, LlmConfig, SearchApiConfig, OutputLanguage, ProxyConfig, SourceWatchConfig }
+export type { WikiState, LlmConfig, SearchApiConfig, OutputLanguage, ProxyConfig }

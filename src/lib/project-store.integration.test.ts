@@ -1,13 +1,12 @@
 /**
  * Tier 4 — real-FS integration tests for project-store per-project config persistence.
  *
- * Verifies that project-level configs (novelConfig, revisionFeedbackWindowConfig,
- * sourceWatchConfig) are correctly persisted to project-directory files in .qmai/
+ * Verifies that project-level configs (novelConfig, revisionFeedbackWindowConfig) are correctly persisted to project-directory files in .qmai/
  * and correctly recovered when the global app store has no data (simulating reinstall).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { realFs, createTempProject, writeFileRaw, fileExists, readFileRaw } from "@/test-helpers/fs-temp"
-import { DEFAULT_NOVEL_CONFIG, type LlmConfig, type NovelConfig, type ProviderConfigs, type RevisionFeedbackWindowConfig, type SourceWatchConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG, type LlmConfig, type NovelConfig, type ProviderConfigs, type RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
 import { DEFAULT_VISUAL_STYLE, VISUAL_STYLE_STORAGE_VERSION } from "@/lib/visual-style-settings"
 
 vi.mock("@/commands/fs", () => realFs)
@@ -44,8 +43,6 @@ import {
   loadNovelConfig,
   saveRevisionFeedbackWindowConfig,
   loadRevisionFeedbackWindowConfig,
-  saveSourceWatchConfig,
-  loadSourceWatchConfig,
   loadLlmConfig,
   loadProviderConfigs,
   saveProviderConfigs,
@@ -303,19 +300,6 @@ function makeRevisionConfig(overrides: Partial<RevisionFeedbackWindowConfig> = {
     previousChapterCarryEnabled: true,
     lookbackChapterCount: 2,
     lookbackIncludeMustFixOnly: true,
-    ...overrides,
-  }
-}
-
-function makeSourceWatchConfig(overrides: Partial<SourceWatchConfig> = {}): SourceWatchConfig {
-  return {
-    enabled: true,
-    autoIngest: true,
-    includeExtensions: ["md", "txt"],
-    excludeExtensions: ["tmp", "swp"],
-    excludeDirs: [".git", "node_modules"],
-    excludeGlobs: ["~$*"],
-    maxFileSizeMb: 100,
     ...overrides,
   }
 }
@@ -579,55 +563,6 @@ describe("revisionFeedbackWindowConfig — project-directory persistence", () =>
   })
 })
 
-describe("sourceWatchConfig — project-directory persistence", () => {
-  it("round-trip save then load returns identical config", async () => {
-    const config = makeSourceWatchConfig({ enabled: true, maxFileSizeMb: 50 })
-    await saveSourceWatchConfig(config, "proj-5", tmp.path)
-    const loaded = await loadSourceWatchConfig("proj-5", tmp.path)
-    expect(loaded).toEqual(config)
-  })
-
-  it("persists to .qmai/source-watch-config.json", async () => {
-    await saveSourceWatchConfig(makeSourceWatchConfig(), "proj-6", tmp.path)
-    expect(await fileExists(`${tmp.path}/.qmai/source-watch-config.json`)).toBe(true)
-  })
-
-  it("returns defaults when neither file nor store has data", async () => {
-    const loaded = await loadSourceWatchConfig("proj-none", tmp.path)
-    expect(loaded.enabled).toBe(true)
-    expect(loaded.autoIngest).toBe(true)
-  })
-
-  it("reinstall recovery: loads from project dir when global store is empty", async () => {
-    const config = makeSourceWatchConfig({ enabled: true, maxFileSizeMb: 42 })
-    await writeFileRaw(
-      `${tmp.path}/.qmai/source-watch-config.json`,
-      JSON.stringify(config),
-    )
-    const loaded = await loadSourceWatchConfig("proj-r3", tmp.path)
-    expect(loaded.enabled).toBe(true)
-    expect(loaded.maxFileSizeMb).toBe(42)
-  })
-
-  it("project dir file wins over global store", async () => {
-    inMemoryStore.set("sourceWatchConfig", { "proj-y": makeSourceWatchConfig({ enabled: false }) })
-    const dirConfig = makeSourceWatchConfig({ enabled: true })
-    await writeFileRaw(
-      `${tmp.path}/.qmai/source-watch-config.json`,
-      JSON.stringify(dirConfig),
-    )
-    const loaded = await loadSourceWatchConfig("proj-y", tmp.path)
-    expect(loaded.enabled).toBe(true)
-  })
-
-  it("migrates: when loaded from global store, writes to project dir", async () => {
-    const config = makeSourceWatchConfig({ enabled: true, maxFileSizeMb: 99 })
-    inMemoryStore.set("sourceWatchConfig", { "proj-m3": config })
-    const loaded = await loadSourceWatchConfig("proj-m3", tmp.path)
-    expect(loaded.enabled).toBe(true)
-    expect(await fileExists(`${tmp.path}/.qmai/source-watch-config.json`)).toBe(true)
-  })
-})
 describe("custom LLM providerConfigs persistence", () => {
   it("优先读有效加密配置，发现旧供应商时清理加密和明文副本", async () => {
     const current = { apiKey: "fixture-encrypted", model: "encrypted-model" }
@@ -770,19 +705,5 @@ describe("升级和重装后的项目及全局设置", () => {
     expect(await loadNovelMode()).toBe(true)
   })
 
-  it("迁移旧监控开关时保留项目差异，并原样保留无法合并的配置文件", async () => {
-    inMemoryStore.set("projectFileSyncEnabled", { "book-a": true, default: false })
-    const invalid = JSON.stringify(["旧格式无法合并"])
-    const file = `${tmp.path}/.qmai/source-watch-config.json`
-    await writeFileRaw(file, "{broken")
-    expect(await loadSourceWatchConfig("book-a", tmp.path)).toMatchObject({ enabled: true })
-    expect(await loadSourceWatchConfig("book-b")).toMatchObject({ enabled: false })
-    expect(await readFileRaw(file)).toBe("{broken")
 
-    await writeFileRaw(file, invalid)
-    const config = makeSourceWatchConfig({ enabled: true, maxFileSizeMb: 30 })
-    await saveSourceWatchConfig(config, "book-a", tmp.path)
-    expect(await loadSourceWatchConfig("book-a")).toEqual(config)
-    expect(await readFileRaw(file)).toBe(invalid)
-  })
 })

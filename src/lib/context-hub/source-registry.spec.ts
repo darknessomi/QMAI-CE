@@ -140,9 +140,15 @@ describe("ContextSourceRegistry", () => {
     expect(harness.scanFiles).toHaveBeenCalledTimes(1)
   })
 
+  it("历史实体和概念均不读取内容或计算写作依赖指纹", async () => {
+    const harness = createHarness([file("E:/Novel/QM/entities/旧页.md", 1), file("E:/Novel/wiki/concepts/旧概念.md", 1)])
+    expect((await harness.registry.refresh()).versions).toEqual({})
+    expect(harness.getFileMd5).not.toHaveBeenCalled()
+  })
+
   it("changes a collection fingerprint for additions, deletions, and delete-then-recreate", async () => {
-    const firstPath = "E:/Novel/wiki/entities/one.md"
-    const secondPath = "E:/Novel/wiki/entities/two.md"
+    const firstPath = "E:/Novel/wiki/characters/one.md"
+    const secondPath = "E:/Novel/wiki/characters/two.md"
     const harness = createHarness([file(firstPath, 1)])
     harness.hashes.set(firstPath, "one-v1")
     await harness.registry.refresh()

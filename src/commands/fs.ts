@@ -63,6 +63,7 @@ export async function writeFileIfAbsent(path: string, contents: string): Promise
  * legitimate user-added sources. See `entry_is_visible` in fs.rs.
  */
 export interface ListDirectoryOptions {
+  skipEntityDirectories?: boolean
   includeHidden?: boolean
   maxDepth?: number
 }
@@ -94,7 +95,7 @@ export async function listDirectory(
       : includeHiddenOrOptions
   const includeHidden = options.includeHidden ?? false
   const maxDepth = options.maxDepth
-  const requestKey = JSON.stringify([path, includeHidden, maxDepth ?? null])
+  const requestKey = JSON.stringify([path, includeHidden, maxDepth ?? null, !!options.skipEntityDirectories])
   const pending = pendingListDirectory.get(requestKey)
   if (pending) {
     pending.shared = true
@@ -105,6 +106,7 @@ export async function listDirectory(
     path,
     includeHidden,
     maxDepth,
+    ...(options.skipEntityDirectories ? { skipEntityDirectories: true } : {}),
   }).finally(() => {
     pendingListDirectory.delete(requestKey)
   })

@@ -1,9 +1,6 @@
-import { readFile, writeFileAtomic, fileExists, createDirectory } from "@/commands/fs"
-import { normalizePath } from "@/lib/path-utils"
-import { mergeArrayFieldsIntoContent } from "@/lib/sources-merge"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import type { WikiUpdatePatch, WikiUpdateEntry } from "./chapter-ingest-output"
-import { looksLikeStableNovelEntityLabel } from "./memory-rebuild"
+import type { WikiUpdateEntry } from "./chapter-ingest-output"
+import { memoryRelations } from "./chapter-memory-records"
 
 interface NovelGraphNode {
   id: string
@@ -98,6 +95,7 @@ export function canonicalizeGraphNodeId(snapshot: ChapterSnapshot, raw: string):
 }
 
 export function canonicalizeSnapshotCharacters(snapshot: ChapterSnapshot): ChapterSnapshot {
+  if (snapshot.formatVersion === 2) return snapshot
   const aliases = normalizeCharacterAliases(snapshot)
   if (!aliases) return snapshot
 
@@ -143,7 +141,30 @@ export const NOVEL_RELATION_LABELS: Record<string, string> = {
   LOCATED_AT: "位于",
 }
 
+/** 只把记忆中有方向和原文依据的关系显示为边。 */
+export function chapterMemoryGraph(snapshot: ChapterSnapshot) {
+  const nodes = new Map<string, NovelGraphNode & { evidence: string }>()
+  const edges: (NovelGraphEdge & { evidence: string })[] = []
+  function add(label: string, type: NovelNodeType, evidence: string) {
+    const id = `${type}:${label}`
+    nodes.set(id, { id, label, type, evidence })
+    return id
+  }
+  for (const m of snapshot.memories ?? []) {
+    if (!m.subject || !m.quote) continue
+    const subjectType = m.holder ? "item" : m.leader ? "organization"
+      : ["characterStateChanges", "knowledgeChanges", "relationshipChanges"].includes(m.field) ? "character" : "concept"
+    for (const edge of memoryRelations([m])) {
+      const author = add(edge.subject, edge.subject === m.subject ? subjectType : "character", m.quote)
+      const targetType = edge.target === m.subject ? subjectType : m.field === "relationshipChanges" ? "character" : "concept"
+      edges.push({ source: author, target: add(edge.target, targetType, m.quote), relation: normalizeGraphEdgeRelation(edge.relation), evidence: m.quote })
+    }
+  }
+  return { nodes: [...nodes.values()], edges }
+}
+
 export function snapshotToGraphNodes(snapshot: ChapterSnapshot): NovelGraphNode[] {
+  if (snapshot.formatVersion === 2) return chapterMemoryGraph(snapshot).nodes
   const canonicalSnapshot = canonicalizeSnapshotCharacters(snapshot)
   const nodes: NovelGraphNode[] = []
 
@@ -205,6 +226,7 @@ function normalizeGraphEdgeRelation(raw: string): string {
 }
 
 export function snapshotToGraphEdges(snapshot: ChapterSnapshot): NovelGraphEdge[] {
+  if (snapshot.formatVersion === 2) return chapterMemoryGraph(snapshot).edges
   const canonicalSnapshot = canonicalizeSnapshotCharacters(snapshot)
   const edges: NovelGraphEdge[] = []
   const chapterId = `chapter:${canonicalSnapshot.chapterNumber}`
@@ -308,260 +330,6 @@ export function detectNodeType(label: string): NovelNodeType {
   return "concept"
 }
 
-const NODE_TYPE_TO_TAG: Record<string, string> = {
-  character: "character",
-  location: "location",
-  organization: "organization",
-  item: "item",
-  event: "event",
-  chapter: "chapter",
-  outline: "outline",
-  foreshadowing: "foreshadowing",
-  secret: "secret",
-  conflict: "conflict",
-  "timeline-point": "timeline-point",
-  "canon-rule": "canon-rule",
-  concept: "concept",
-}
-
-const STABLE_ENTITY_TYPES = new Set<NovelNodeType>([
-  "character",
-  "location",
-  "organization",
-  "item",
-])
-
-const STABLE_PATCH_ENTRY_TYPES = new Set<WikiUpdateEntry["entryType"]>([
-  "character",
-  "location",
-  "organization",
-  "item",
-])
-
-function isStableEntityType(type: NovelNodeType): type is "character" | "location" | "organization" | "item" {
-  return STABLE_ENTITY_TYPES.has(type)
-}
-
-function isStablePatchEntryType(entryType: WikiUpdateEntry["entryType"]): entryType is "character" | "location" | "organization" | "item" {
-  return STABLE_PATCH_ENTRY_TYPES.has(entryType)
-}
-
-function shouldPersistSnapshotNode(node: NovelGraphNode): boolean {
-  return isStableEntityType(node.type) && looksLikeStableNovelEntityLabel(node.type, node.label)
-}
-
-function shouldPersistPatchEntry(entry: WikiUpdateEntry): boolean {
-  return isStablePatchEntryType(entry.entryType)
-    && looksLikeStableNovelEntityLabel(entry.entryType, entry.title)
-}
-
-function nodeIdToSlug(nodeId: string): string {
-  const idx = nodeId.indexOf(":")
-  return idx >= 0 ? nodeId.slice(idx + 1) : nodeId
-}
-
-function snapshotSourceFileName(chapterNumber: number): string {
-  if (chapterNumber < 0) {
-    return `outline-${String(Math.abs(chapterNumber)).padStart(3, "0")}.snapshot.json`
-  }
-  return `${String(chapterNumber).padStart(3, "0")}.snapshot.json`
-}
-
-function projectionSnapshotMeta(snapshot: ChapterSnapshot): {
-  snapshotId: string
-  sourceType: "chapter" | "outline"
-  sourceSequence: number
-  sourceRevision: number
-  isHistorical: boolean
-} {
-  const sourceType = snapshot.sourceType ?? (snapshot.chapterNumber < 0 ? "outline" : "chapter")
-  const sourceSequence = snapshot.sourceSequence ?? Math.abs(snapshot.chapterNumber)
-  const sourceRevision = snapshot.revision ?? 1
-  return {
-    snapshotId: snapshot.snapshotId ?? `${snapshot.chapterId}-r${sourceRevision}`,
-    sourceType,
-    sourceSequence,
-    sourceRevision,
-    isHistorical: snapshot.isHistorical ?? false,
-  }
-}
-
-function buildEntityPage(
-  title: string,
-  tag: string,
-  relatedSlugs: string[],
-  sourceFile: string,
-  date: string,
-  relationLines: string[],
-  snapshotMeta: ReturnType<typeof projectionSnapshotMeta>,
-  aliases: string[] = [],
-): string {
-  return [
-    "---",
-    `type: entity`,
-    `title: "${title}"`,
-    `created: ${date}`,
-    `updated: ${date}`,
-    `tags: [${tag}]`,
-    `aliases: [${aliases.map((alias) => `"${alias}"`).join(", ")}]`,
-    `related: [${relatedSlugs.join(", ")}]`,
-    `snapshot_id: "${snapshotMeta.snapshotId}"`,
-    `source_type: "${snapshotMeta.sourceType}"`,
-    `source_sequence: ${snapshotMeta.sourceSequence}`,
-    `source_revision: ${snapshotMeta.sourceRevision}`,
-    `is_historical: ${snapshotMeta.isHistorical ? "true" : "false"}`,
-    `sources: ["${sourceFile}"]`,
-    "---",
-    "",
-    `# ${title}`,
-    "",
-    ...relationLines,
-  ].join("\n") + "\n"
-}
-
-function replaceOrInsertFrontmatterLine(content: string, key: string, value: string): string {
-  const pattern = new RegExp(`^${key}:.*$`, "m")
-  if (pattern.test(content)) {
-    return content.replace(pattern, `${key}: ${value}`)
-  }
-  const closeIndex = content.indexOf("\n---\n")
-  if (closeIndex < 0) return content
-  return `${content.slice(0, closeIndex)}\n${key}: ${value}${content.slice(closeIndex)}`
-}
-
-function applyProjectionSnapshotMeta(
-  content: string,
-  snapshotMeta: ReturnType<typeof projectionSnapshotMeta>,
-): string {
-  let updated = replaceOrInsertFrontmatterLine(content, "snapshot_id", `"${snapshotMeta.snapshotId}"`)
-  updated = replaceOrInsertFrontmatterLine(updated, "source_type", `"${snapshotMeta.sourceType}"`)
-  updated = replaceOrInsertFrontmatterLine(updated, "source_sequence", String(snapshotMeta.sourceSequence))
-  updated = replaceOrInsertFrontmatterLine(updated, "source_revision", String(snapshotMeta.sourceRevision))
-  updated = replaceOrInsertFrontmatterLine(updated, "is_historical", snapshotMeta.isHistorical ? "true" : "false")
-  return updated
-}
-
-const WIKILINK_RE = /\[\[([^\]|]+?)(?:\|[^\]]+?)?\]\]/g
-
-function mergeExistingPage(existing: string, incoming: string, today: string): string {
-  let merged = mergeArrayFieldsIntoContent(existing, incoming, ["tags", "related", "sources"])
-
-  merged = merged.replace(/^updated:.*$/m, `updated: ${today}`)
-
-  const incomingLinks = new Set<string>()
-  let m: RegExpExecArray | null
-  const re1 = new RegExp(WIKILINK_RE.source, "g")
-  while ((m = re1.exec(incoming)) !== null) {
-    incomingLinks.add(m[1])
-  }
-
-  const existingLinks = new Set<string>()
-  const re2 = new RegExp(WIKILINK_RE.source, "g")
-  while ((m = re2.exec(merged)) !== null) {
-    existingLinks.add(m[1])
-  }
-
-  const missing = [...incomingLinks].filter(l => !existingLinks.has(l))
-  if (missing.length > 0) {
-    const closeFm = merged.indexOf("---", 4)
-    if (closeFm >= 0) {
-      const bodyStart = merged.indexOf("\n", closeFm + 3) + 1
-      const body = merged.slice(bodyStart)
-      const newLines = missing.map(l => `- [[${l}]]`)
-      merged = merged.slice(0, bodyStart) + body.trimEnd() + "\n\n" + newLines.join("\n") + "\n"
-    }
-  }
-
-  return merged
-}
-
-export async function writeSnapshotToWiki(
-  projectPath: string,
-  snapshot: ChapterSnapshot,
-): Promise<string[]> {
-  const pp = normalizePath(projectPath)
-  const canonicalSnapshot = canonicalizeSnapshotCharacters(snapshot)
-  const snapshotMeta = projectionSnapshotMeta(canonicalSnapshot)
-  const nodes = snapshotToGraphNodes(canonicalSnapshot).filter(shouldPersistSnapshotNode)
-  const edges = snapshotToGraphEdges(canonicalSnapshot)
-  const entitiesDir = `${pp}/wiki/entities`
-  const today = new Date().toISOString().split("T")[0]
-  const sourceFile = snapshotSourceFileName(canonicalSnapshot.chapterNumber)
-
-  const slugMap = new Map<string, string>()
-  for (const node of nodes) {
-    slugMap.set(node.id, node.label)
-  }
-
-  const relatedMap = new Map<string, Set<string>>()
-  for (const edge of edges) {
-    const sourceSlug = slugMap.get(edge.source)
-    const targetSlug = slugMap.get(edge.target)
-    if (!sourceSlug || !targetSlug) {
-      continue
-    }
-    if (!relatedMap.has(edge.source)) relatedMap.set(edge.source, new Set())
-    if (!relatedMap.has(edge.target)) relatedMap.set(edge.target, new Set())
-    relatedMap.get(edge.source)!.add(targetSlug)
-    relatedMap.get(edge.target)!.add(sourceSlug)
-  }
-
-  await createDirectory(entitiesDir)
-
-  const writtenPaths: string[] = []
-
-  for (const node of nodes) {
-    try {
-      const slug = slugMap.get(node.id) ?? nodeIdToSlug(node.id)
-      const filePath = `${entitiesDir}/${slug}.md`
-      const tag = NODE_TYPE_TO_TAG[node.type] ?? "concept"
-      const aliases = node.type === "character"
-        ? getCharacterNamesForMatching(canonicalSnapshot, node.label).filter((name) => name !== node.label)
-        : []
-      const relatedSlugs = relatedMap.has(node.id)
-        ? Array.from(relatedMap.get(node.id)!)
-        : []
-
-      const relationLines = edges
-        .filter(e => (e.source === node.id || e.target === node.id) && slugMap.has(e.source) && slugMap.has(e.target))
-        .map(e => {
-          const otherSlug = e.source === node.id
-            ? (slugMap.get(e.target) ?? nodeIdToSlug(e.target))
-            : (slugMap.get(e.source) ?? nodeIdToSlug(e.source))
-          const label = NOVEL_RELATION_LABELS[e.relation] ?? e.relation
-          return `- [[${otherSlug}]] — ${label}`
-        })
-
-      const newContent = buildEntityPage(
-        node.label, tag, relatedSlugs, sourceFile, today, relationLines, snapshotMeta, aliases,
-      )
-
-      let contentToWrite: string
-      if (await fileExists(filePath)) {
-        const existing = await readFile(filePath)
-        contentToWrite = applyProjectionSnapshotMeta(mergeExistingPage(existing, newContent, today), snapshotMeta)
-      } else {
-        contentToWrite = newContent
-      }
-
-      await writeFileAtomic(filePath, contentToWrite)
-      writtenPaths.push(filePath)
-    } catch (err) {
-      console.warn(
-        `[graph-adapter] Failed to write entity page for node ${node.id}:`,
-        err instanceof Error ? err.message : err,
-      )
-    }
-  }
-
-  return writtenPaths
-}
-
-function entryTypeToTag(entryType: string): string {
-  if (entryType === "timeline") return "timeline-point"
-  return NODE_TYPE_TO_TAG[entryType] ?? "concept"
-}
-
 function formatFieldValue(value: unknown): string {
   if (Array.isArray(value)) {
     return value.map((item) => {
@@ -577,7 +345,7 @@ function formatFieldValue(value: unknown): string {
   return String(value)
 }
 
-function buildChapterInfoSection(entry: WikiUpdateEntry): string {
+export function buildChapterInfoSection(entry: WikiUpdateEntry): string {
   const lines: string[] = ["## 章节信息", ""]
   const detailLines: string[] = []
   const fieldLabelMap: Record<string, string> = {
@@ -668,31 +436,6 @@ function buildChapterInfoSection(entry: WikiUpdateEntry): string {
   return lines.join("\n")
 }
 
-function buildNewEntityPage(title: string, tag: string, date: string, sectionMd: string, aliases: string[] = []): string {
-  return [
-    "---",
-    "type: entity",
-    `title: "${title}"`,
-    `created: ${date}`,
-    `updated: ${date}`,
-    `tags: [${tag}]`,
-    `aliases: [${aliases.map((alias) => `"${alias}"`).join(", ")}]`,
-    "related: []",
-    "sources: []",
-    "---",
-    "",
-    `# ${title}`,
-    "",
-    sectionMd,
-  ].join("\n") + "\n"
-}
-
-function appendChapterInfo(existing: string, sectionMd: string, today: string): string {
-  let updated = existing.replace(/^updated:.*$/m, `updated: ${today}`)
-  updated = updated.trimEnd() + "\n\n" + sectionMd + "\n"
-  return updated
-}
-
 /** Only strip the generated chapter blocks, leaving authored sections intact. */
 export function stripGeneratedChapterInfo(markdown: string): string {
   let generated = false
@@ -702,89 +445,4 @@ export function stripGeneratedChapterInfo(markdown: string): string {
     else if (heading) generated = false
     return !generated
   }).join("\n").trimEnd() + "\n"
-}
-
-export function memoryProjectionPaths(projectPath: string, patches: WikiUpdatePatch[]): string[] {
-  return [...new Set(patches.flatMap((p) => p.entries.filter(shouldPersistPatchEntry).map((entry) =>
-    `${normalizePath(projectPath)}/wiki/entities/${nodeIdToSlug(entry.entryId)}.md`,
-  )))].filter((path) => !/[\\]/.test(path) && !path.includes("/../"))
-}
-
-/** Rebuild generated facts for affected entities instead of appending stale copies. */
-export async function rebuildMemoryEntityProjections(projectPath: string, patches: WikiUpdatePatch[], paths: string[], previous: ChapterSnapshot[] = [], current: ChapterSnapshot[] = []): Promise<void> {
-  const wanted = new Set(paths)
-  const today = new Date().toISOString().split("T")[0]
-  const entries = new Map<string, WikiUpdateEntry[]>()
-  const currentEdges = new Set(current.flatMap(snapshotToGraphEdges).map((edge) => JSON.stringify(edge)))
-  const removedEdges = previous.flatMap(snapshotToGraphEdges).filter((edge) => !currentEdges.has(JSON.stringify(edge)))
-  for (const patch of patches) for (const entry of patch.entries.filter(shouldPersistPatchEntry)) {
-    const path = `${normalizePath(projectPath)}/wiki/entities/${nodeIdToSlug(entry.entryId)}.md`
-    if (wanted.has(path)) entries.set(path, [...(entries.get(path) ?? []), entry])
-  }
-  for (const path of paths) {
-    if (!await fileExists(path)) continue
-    let content = stripGeneratedChapterInfo(await readFile(path))
-    const obsoleteLines = new Set<string>()
-    for (const edge of removedEdges) {
-      for (const [self, other] of [[edge.source, edge.target], [edge.target, edge.source]]) {
-        if (path === `${normalizePath(projectPath)}/wiki/entities/${nodeIdToSlug(self)}.md`) {
-          obsoleteLines.add(`- [[${nodeIdToSlug(other)}]] — ${NOVEL_RELATION_LABELS[edge.relation] ?? edge.relation}`)
-        }
-      }
-    }
-    content = content.split("\n").filter((line) => !obsoleteLines.has(line)).join("\n")
-    for (const entry of entries.get(path) ?? []) {
-      // Identity/profile headings may contain authored prose; preserve them and
-      // rebuild only the generated fact bullets preceding those headings.
-      const facts = buildChapterInfoSection(entry).split(/\n(?=## )/)[0]
-      content = appendChapterInfo(content, facts, today)
-    }
-    await writeFileAtomic(path, content)
-  }
-}
-
-export async function writePatchFieldsToWiki(
-  projectPath: string,
-  patch: WikiUpdatePatch,
-): Promise<string[]> {
-  const pp = normalizePath(projectPath)
-  const entitiesDir = `${pp}/wiki/entities`
-  const today = new Date().toISOString().split("T")[0]
-
-  await createDirectory(entitiesDir)
-
-  const writtenPaths: string[] = []
-
-  for (const entry of patch.entries) {
-    if (!shouldPersistPatchEntry(entry)) {
-      continue
-    }
-    try {
-      const slug = nodeIdToSlug(entry.entryId)
-      const filePath = `${entitiesDir}/${slug}.md`
-      const tag = entryTypeToTag(entry.entryType)
-      const sectionMd = buildChapterInfoSection(entry)
-      const aliases = Array.isArray(entry.fields.aliases)
-        ? entry.fields.aliases.map((alias) => String(alias).trim()).filter(Boolean)
-        : []
-
-      let contentToWrite: string
-      if (await fileExists(filePath)) {
-        const existing = await readFile(filePath)
-        contentToWrite = appendChapterInfo(existing, sectionMd, today)
-      } else {
-        contentToWrite = buildNewEntityPage(entry.title, tag, today, sectionMd, aliases)
-      }
-
-      await writeFileAtomic(filePath, contentToWrite)
-      writtenPaths.push(filePath)
-    } catch (err) {
-      console.warn(
-        `[graph-adapter] Failed to write patch fields for entry ${entry.entryId}:`,
-        err instanceof Error ? err.message : err,
-      )
-    }
-  }
-
-  return writtenPaths
 }

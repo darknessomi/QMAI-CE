@@ -1,3 +1,5 @@
+import { isWritingPersona } from "./persona-skill-types"
+import { loadPersonaSkillIndex } from "./persona-skill-store"
 import { listDirectory, readFile } from "@/commands/fs"
 import { mapWithConcurrency } from "@/lib/async-pool"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -244,13 +246,18 @@ async function buildIndex(projectPath: string): Promise<OutlineDocumentIndex> {
     path: file.path,
     content: await readFile(file.path).catch(() => ""),
   }))
-  return createOutlineDocumentIndex(pp, loadedFiles, paths)
+  const hasProjections = loadedFiles.some(file => getPersonaProjectionId(file.content))
+  const ignored = hasProjections
+    ? new Set((await loadPersonaSkillIndex(pp)).skills.filter(meta => !isWritingPersona(meta)).map(meta => meta.id))
+    : new Set<string>()
+  return createOutlineDocumentIndex(pp, loadedFiles, paths, ignored)
 }
 
 function createOutlineDocumentIndex(
   projectPath: string,
   files: Array<{ path: string; content: string }>,
   paths: ProjectPathIndex,
+  ignored: ReadonlySet<string>,
 ): OutlineDocumentIndex {
   const pp = normalizePath(projectPath)
   const outlinesRoot = `${pp}/wiki/outlines`
@@ -272,7 +279,7 @@ function createOutlineDocumentIndex(
     const content = parsed.body.trim()
     const kind = classifyDocument(relativePath, content, parsed.frontmatter)
     const personaId = getPersonaProjectionId(raw, parsed)
-    if (isAiExcluded(parsed.frontmatter)) {
+    if (isAiExcluded(parsed.frontmatter) || (personaId && ignored.has(personaId))) {
       if (kind === "character" || personaId) excludedProfiles.push({ relativePath, personaId, excluded: true, content: "" })
       return null
     }

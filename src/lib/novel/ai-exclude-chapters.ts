@@ -12,11 +12,13 @@ export function hasReadableHistory(through: number, readable: ReadonlyMap<number
   return true
 }
 
+const isChapterPath = (path: string) => /\/(?:QM|wiki)\/chapters\//.test(path.replace(/\\/g, "/"))
+
 export async function readVisibleChapter(projectPath: string, number: number, writingChapter: number, scope?: ChapterScope): Promise<string> {
   const matches = (path: string, text: string) => eligibleChapterNumber(path, text, writingChapter) === number
   const path = scope
     ? scope.chapters.get(number) ?? (number === writingChapter - 1 ? scope.previousDraftPath : undefined)
-    : (await searchWiki(projectPath, `chapter_number:${number}`, { localOnly: true, topK: 1, acceptFile: matches }))[0]?.path
+    : (await searchWiki(projectPath, `chapter_number:${number}`, { localOnly: true, skipEntityDirectories: true, acceptPath: isChapterPath, topK: 1, acceptFile: matches }))[0]?.path
   if (!path) return ""
   const text = await readFile(path).catch(() => "")
   return matches(path, text) ? text : ""
@@ -43,8 +45,9 @@ export async function isChapterNumberAiExcluded(
 ): Promise<boolean> {
   if (!Number.isFinite(chapterNumber) || chapterNumber <= 0) return false
   try {
-    const results = await searchWiki(projectPath, `chapter_number:${chapterNumber}`, { localOnly: true, includeExcludedMetadata: true })
+    const results = await searchWiki(projectPath, `chapter_number:${chapterNumber}`, { localOnly: true, skipEntityDirectories: true, acceptPath: isChapterPath, includeExcludedMetadata: true })
     for (const result of results.slice(0, MAX_CANDIDATES_PER_CHAPTER)) {
+      if (!isChapterPath(result.path)) continue
       const content = await readFile(result.path).catch(() => "")
       if (!content) continue
       const meta = parseChapterMeta(

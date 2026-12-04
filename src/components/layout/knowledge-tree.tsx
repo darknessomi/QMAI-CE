@@ -2634,7 +2634,7 @@ export function RawSourcesSection({ onCancelExtraction, uiTestActivityView = fal
               return (
                 <div key={task.id} className="space-y-1 rounded-md bg-muted/30 px-2 py-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate flex items-center gap-1">
+                    <span className={`flex min-w-0 gap-1 ${task.status === "error" || task.message?.includes("\n") ? "items-start whitespace-pre-wrap break-words" : "items-center truncate"}`}>
                       {isRunning ? (
                         <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
                       ) : task.status === "done" ? (

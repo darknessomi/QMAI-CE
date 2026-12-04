@@ -69,7 +69,7 @@ describe("来源删除与派生文件同步", () => {
     await expect(applyMemoryCleanup("/project", scan, scan.issues)).resolves.toBe(6)
     const snapshot = JSON.parse(fs.files.get(snapPath(1))!)
     for (const field of ["knowledgeChanges", "characterStateChanges", "foreshadowingChanges", "timelineEvents", "newCanonFacts", "conflicts"]) expect(snapshot[field]).toEqual([])
-    for (const [path, text] of fs.files) if (/\/(?:wiki\/(?:memory|tracking|entities)|retrieval)\//.test(path)) expect(text, path).not.toContain("噪声")
+    for (const [path, text] of fs.files) if (/\/(?:wiki\/(?:memory|tracking)|retrieval)\//.test(path)) expect(text, path).not.toContain("噪声")
     expect(fs.files.get("/project/wiki/entities/林默.md")).toContain("私有设定保留")
     expect(fs.files.get("/project/.qmai/novel/snapshots/001.snapshot.md")).not.toContain("噪声")
     expect(fs.files.get("/project/.qmai/novel/chapter-ingest-output/001.output.json")).not.toContain("噪声")
@@ -90,7 +90,7 @@ describe("来源删除与派生文件同步", () => {
   it("派生同步失败会恢复来源、JSON、Markdown，并清除本次新建检索文件", async () => {
     for (const path of fs.files.keys()) if (path.startsWith("/project/.qmai/retrieval/")) fs.files.delete(path)
     const scan = await scanFixture(), before = new Map(fs.files)
-    fs.failPath = "/project/wiki/entities/林默.md"
+    fs.failPath = "/project/wiki/memory/character-cognition.md"
     await expect(applyMemoryCleanup("/project", scan, scan.issues)).rejects.toThrow("已恢复")
     for (const [path, text] of before) expect(fs.files.get(path), path).toBe(text)
     expect(fs.files.has("/project/.qmai/novel/memory-cleanup.json")).toBe(false)
@@ -104,9 +104,9 @@ describe("来源删除与派生文件同步", () => {
     expect(fs.files.has("/project/.qmai/novel/memory-cleanup.json")).toBe(false)
     const again = await scanFixture()
     await applyMemoryCleanup("/project", again, again.issues)
-    fs.files.set("/project/wiki/entities/林默.md", "用户的新内容")
+    fs.files.set("/project/wiki/memory/character-cognition.md", "用户的新内容")
     await expect(undoLastMemoryCleanup("/project")).rejects.toThrow("新变化")
-    expect(fs.files.get("/project/wiki/entities/林默.md")).toBe("用户的新内容")
+    expect(fs.files.get("/project/wiki/memory/character-cognition.md")).toBe("用户的新内容")
   })
   it("多组候选互相删除保留依据时拒绝执行", async () => {
     const scan = await scanFixture(), [a, b] = scan.records.filter((r) => r.field === "knowledgeChanges")
@@ -140,6 +140,28 @@ describe("来源删除与派生文件同步", () => {
     fs.files.set(path, "清理后新增的有效笔记")
     await expect(undoLastMemoryCleanup("/project")).resolves.toBeUndefined()
     expect(fs.files.get(path)).toBe("清理后新增的有效笔记")
+  })
+  it("清理新版记忆后同步已建档人物，撤销恢复事实和引文，保护小传原文", async () => {
+    fs.files.set("/project/wiki/chapters/1.md", "---\ntype: chapter\nchapter_status: final\nchapter_number: 1\n---\n林默知道暗号。")
+    fs.files.set("/project/.qmai/persona-skills/index.json", JSON.stringify({ version: 1, skills: [{ id: "林默", characterName: "林默", aliases: [] }] }))
+    const profile = "/project/.qmai/persona-skills/林默/SKILL.md"
+    const bio = "/project/wiki/outlines/人物小传/林默.md"
+    fs.files.set(profile, "# 林默")
+    fs.files.set(bio, "# 林默\n作者手写的背景。")
+    fs.files.set(snapPath(1), JSON.stringify({ formatVersion: 2, chapterNumber: 1, summary: "暗号", memories: [
+      { field: "knowledgeChanges", subject: "林默", text: "林默知道暗号", quote: "林默知道暗号。" },
+    ] }))
+    await rebuildDerivedMemoryFromSnapshots("/project")
+    const before = fs.files.get(profile)
+    expect(before).toContain("知道暗号")
+    const scan = await scanFixture()
+    await applyMemoryCleanup("/project", scan, scan.issues)
+    expect((await loadSnapshot("/project", 1))?.memories).toEqual([])
+    expect(fs.files.get(profile)).not.toContain("知道暗号")
+    await undoLastMemoryCleanup("/project")
+    expect(fs.files.get(profile)).toBe(before)
+    expect((await loadSnapshot("/project", 1))?.memories?.[0].quote).toBe("林默知道暗号。")
+    expect(fs.files.get(bio)).toBe("# 林默\n作者手写的背景。")
   })
   it("同步人物 Skill 动态事实，迟到的后台学习也不能恢复已删认知", async () => {
     fs.files.set("/project/.qmai/persona-skills/index.json", JSON.stringify({ version: 1, skills: [{ id: "林默", characterName: "林默", aliases: [], roleType: "主角", tier: "major", status: "active", firstChapter: 1, lastChapter: 2, appearanceCount: 2, createdChapter: 1, lastLearnedChapter: 2, skillRevision: 1, pinned: false, editedByUser: false, hasResearch: false, updatedAt: "" }] }))

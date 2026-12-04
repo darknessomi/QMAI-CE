@@ -36,6 +36,10 @@ export function filterRemovedMemories(snapshot: ChapterSnapshot, policy: MemoryC
   const removed = new Set(policy.removed.filter((r) => r.chapterNumber === snapshot.chapterNumber).map(memoryRemovalKey))
   if (!removed.size) return snapshot
   const next = { ...snapshot }
+  if (snapshot.memories) {
+    next.memories = snapshot.memories.filter((m) => !MEMORY_FIELDS.some((field) =>
+      field === m.field && removed.has(memoryRemovalKey({ chapterNumber: snapshot.chapterNumber, field, text: m.text }))))
+  }
   const deleted: string[] = []
   for (const field of MEMORY_FIELDS) {
     next[field] = snapshot[field].filter((text) => {

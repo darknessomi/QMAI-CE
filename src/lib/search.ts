@@ -17,6 +17,7 @@ export interface SearchResult {
 }
 
 interface SearchWikiOptions {
+  skipEntityDirectories?: boolean
   topK?: number
   localOnly?: boolean
   /** 展示原文检索结果前复查页面的禁读状态。 */
@@ -196,7 +197,10 @@ export async function searchWiki(
   const queryPhrase = query.trim().toLowerCase().replace(TRIM_PUNCT_RE, "")
   let results: SearchResult[]
   try {
-    const allFiles = flattenMdFiles(await listDirectory(`${pp}/wiki`))
+    const tree = options.skipEntityDirectories
+      ? await listDirectory(`${pp}/wiki`, { skipEntityDirectories: true })
+      : await listDirectory(`${pp}/wiki`)
+    const allFiles = flattenMdFiles(tree)
     const files = options.acceptPath ? allFiles.filter(file => options.acceptPath!(file.path)) : allFiles
     results = await mapWikiMarkdown(files, async (file, content) => {
       options.signal?.throwIfAborted()

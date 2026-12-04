@@ -5,9 +5,6 @@ const contextHubMocks = vi.hoisted(() => ({
   getContextHub: vi.fn(() => ({ pruneSnapshots: vi.fn(async () => {}) })),
 }))
 
-vi.mock("@/lib/ingest-queue", () => ({
-  pauseQueue: vi.fn().mockResolvedValue(undefined),
-}))
 vi.mock("@/lib/context-hub/context-hub", () => contextHubMocks)
 
 import { resetProjectState, resetProjectStores } from "./reset-project-state"
