@@ -1,4 +1,4 @@
-import { memoryRelations } from "./chapter-memory-records"
+import { isNonCharacterSubject, memoryRelations } from "./chapter-memory-records"
 import { cognitionPolarity } from "./character-cognition"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import { parseForeshadowingChange, matchForeshadowingNames } from "./foreshadowing-normalize"
@@ -89,7 +89,7 @@ function parseSubjectChange(text: string): { subject: string; detail: string } |
 
 function isImportantSubject(subject: string): boolean {
   const trimmed = subject.trim()
-  if (!trimmed) return false
+  if (!trimmed || isNonCharacterSubject(trimmed)) return false
   if (PUNCTUATION_RE.test(trimmed)) return false
   if (GENERIC_SUBJECT_RE.test(trimmed)) return false
   if (/^(读者|角色|旁白)$/u.test(trimmed)) return false

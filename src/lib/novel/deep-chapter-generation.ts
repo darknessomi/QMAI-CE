@@ -785,7 +785,7 @@ export async function runDeepChapterGeneration(
         "本章章节目标",
         "大纲要求推进的事件",
         "人物当前状态",
-        "必须承接的伏笔",
+        "与本章相关的伏笔及章纲安排",
         "必须完成与禁止违背内容",
       ].join("\n"),
     });

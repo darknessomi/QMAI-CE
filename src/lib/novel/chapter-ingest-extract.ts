@@ -63,6 +63,8 @@ export function buildChapterExtractUserPrompt(
 每条 memories 必填 field、text、quote。quote 逐字摘取本段连续原文，足以核对结论。text 包含有关主体、动作和生效状态。只有影响后文的变化、责任、约束、期限、伏笔才记录，普通出场、外观和随手使用的物品略去。
 每条只写一项可独立核对的事实。先选足以证明它的连续原句，再写 text。逐一核对动作、主体、对象、数字、期限、生效状态和可选字段；引文缺哪一项，就删去该项或另开一条并给出它自己的引文。不同段落的事不能合写。若原句用「他」等代称，可向前扩引相邻句确定身份。引文必须取自当前正文。
 field 限 events（关键事件）、timelineEvents（时序节点）、foreshadowingChanges（text 以新增/推进/回收加冒号开头）、characterStateChanges（人物状态）、knowledgeChanges（谁知道或不知道什么）、relationshipChanges（关系变化）、newCanonFacts（持续生效的事实或约束）、conflicts（待核的不一致）。同一变化只记录一次。
+characterStateChanges 必须填写 subject，指向原文中可辨认的单个角色（姓名或明确称谓），记录该角色的处境、职责、身体或行动能力变化。集体行动、项目或设备进展归 events，有明确时点且重点是先后顺序的归 timelineEvents，持续有效的规格或约束归 newCanonFacts。船只交付是事件，船长离任才是人物状态；有负责人出现也要按实际发生变化的主体分类。
+伏笔用「新增/推进/回收：伏笔短名：本章变化」记录。同一伏笔沿用前文短名；只有本章原文体现了变化才记录。
 可选字符串字段仅在原文支持且影响后文时填写：subject（具体人或事物，人物同姓时用全名或岗位、场景区分），alias（原文明示的同人稳定代称），holder、leader、ability、limitation，relation 与 target（方向为 subject 到 target），attribute 与 value（同一主体的具体规格、金额或期限，含单位）。身份不确定时在 text 中说明疑问，省略不确定的关联。区别询价与成交、交货与到账、草签与生效。
 ${prior ? `此前有效记忆（用于消歧和判断变化）：\n${prior}\n` : ""}${buildMemoryCleanupExclusions(removed)}
 章节正文：

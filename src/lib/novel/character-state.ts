@@ -1,6 +1,7 @@
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import type { StateChangeRecord } from "./tracking-types"
+import { isNonCharacterSubject } from "./chapter-memory-records"
 
 export interface CharacterState {
   /** 用户单独维护的记录。 */
@@ -26,6 +27,11 @@ export interface CharacterState {
 export interface CharacterStateStore {
   characters: CharacterState[]
   lastUpdated: string
+}
+
+export function isWritingCharacterState(state: CharacterState): boolean {
+  return Boolean(state.manual || (state.generatedStatus != null && state.status !== state.generatedStatus)
+    || !isNonCharacterSubject(state.characterName))
 }
 
 export function createEmptyCharacterStateStore(): CharacterStateStore {

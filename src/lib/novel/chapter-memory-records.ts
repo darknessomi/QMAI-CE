@@ -18,7 +18,17 @@ export type ChapterMemory = {
   field: ChapterMemoryField
   text: string
   quote: string
+  /** 保留旧字段的清理决定，避免误删原本就属于事件的同文记录。 */
+  reclassifiedFrom?: "characterStateChanges"
 } & Partial<Record<typeof detailKeys[number], string>>
+
+/** 仅识别明确的非人物主体；「船长」「项目负责人」及不明别名保留原分类。 */
+export function isNonCharacterSubject(subject: string): boolean {
+  const label = subject.trim()
+  return /(?:项目|工程|计划|协议|协定|合同|生产线|实验舱|航母|舰队|车队|设备|研究所|委员会|代表团|工作组|项目组|公司|工厂|集团)$/u.test(label)
+    || /^[数几一二两三四五六七八九十百千万\d]+(?:艘|辆|架|台|批|套)[^的之，。：:；]*(?:船|舰|车|飞机|机床|货物|零件)$/u.test(label)
+    || /^(?:全体|多名|数名|两名|[三四五六七八九十百]+名)(?:职工|员工|工人|学员|工程师|代表|队员|船员|乘客)$/u.test(label)
+}
 
 function sourceQuote(body: string, quote: string): string | undefined {
   if (!quote) return undefined
@@ -46,11 +56,17 @@ function normalizeRows(input: unknown, body: string | undefined, pendingEvidence
     for (const key of detailKeys) {
       if (typeof row[key] === "string" && row[key].trim()) memory[key] = row[key].trim()
     }
+    if ((memory.field === "characterStateChanges" || (memory.field === "events" && row.reclassifiedFrom === "characterStateChanges"))
+      && memory.subject && isNonCharacterSubject(memory.subject)) {
+      memory.field = "events"
+      memory.reclassifiedFrom = "characterStateChanges"
+    }
     // 共享姓氏不能证明同人。只有引文直接支持这对名称时才允许跨记忆归并。
     if (!pendingEvidence && memory.alias && (!memory.subject || !memory.quote.includes(memory.subject) || !memory.quote.includes(memory.alias))) {
       delete memory.alias
     }
-    unique.set(JSON.stringify(memory), memory)
+    const key = JSON.stringify({ ...memory, reclassifiedFrom: undefined })
+    if (!unique.has(key) || memory.reclassifiedFrom) unique.set(key, memory)
   }
   return [...unique.values()]
 }

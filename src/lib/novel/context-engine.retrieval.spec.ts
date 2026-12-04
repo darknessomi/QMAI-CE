@@ -3,11 +3,11 @@ import { searchWiki } from "@/lib/search"
 import { useWikiStore } from "@/stores/wiki-store"
 import { novelMixedSearch } from "./search-adapter"
 import { buildContextPack, searchRelevantContentUnified } from "./context-engine"
-import { searchSagProject } from "../sag-search"
+import { prepareSagChapterScope, searchSagProject } from "../sag-search"
 import { withMemoryWriteLock } from "./memory-cleanup-policy"
 
 vi.mock("../sag-search", async importOriginal => ({
-  ...await importOriginal<typeof import("../sag-search")>(), searchSagProject: vi.fn(),
+  ...await importOriginal<typeof import("../sag-search")>(), searchSagProject: vi.fn(), prepareSagChapterScope: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", () => ({
@@ -76,6 +76,9 @@ describe("写作证据", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useWikiStore.setState({ novelMode: true, jevConfig: config })
+    vi.mocked(prepareSagChapterScope).mockResolvedValue({
+      files: [], chapters: new Map([[4, "/project/QM/chapters/4.md"]]), pages: new Map(), fingerprint: "before-5", previousDraftPath: undefined,
+    })
   })
   const options = {
     // 用最小的章纲与章节目标验证实际组包，其他来源采用已知的本地读取逻辑。
@@ -103,9 +106,9 @@ describe("写作证据", () => {
     expect(searchSagProject).toHaveBeenCalledTimes(2)
   })
 
-  it("SAG2 引文匹配未回收伏笔，复用证据时仅提示一次", async () => {
+  it("SAG 引文命中的伏笔只作为前情，复用证据也不产生推进指令", async () => {
     vi.mocked(searchSagProject).mockResolvedValue([{
-      path: "/project/QM/chapters/one.md", title: "渡口", content: "青铜钥匙还挂在门后。", startLine: 5, endLine: 5, score: 1,
+      path: "/project/QM/chapters/one.md", title: "白鹤渡口", content: "青铜钥匙还挂在门后。", startLine: 5, endLine: 5, score: 1,
     }])
     const snapshotOptions = {
       categories: ["foreshadowing", "plot_tools"] as ("foreshadowing" | "plot_tools")[],
@@ -120,11 +123,46 @@ describe("写作证据", () => {
     const first = await buildContextPack(project, "写第5章", 5, snapshotOptions)
     const reused = await buildContextPack(project, "写第5章", 5, { ...snapshotOptions, evidence: first.sagEvidence })
     for (const pack of [first, reused]) {
-      const reminders = pack.foreshadowingStates.split("\n").filter(line => line.includes("近期反复出现"))
-      expect(reminders).toHaveLength(1)
-      expect(reminders[0]).toMatch(/：青铜钥匙$/)
+      expect(pack.foreshadowingStates).toBe("青铜钥匙：未回收")
+      expect(pack.mustDo + pack.nextChapterAdvice).not.toContain("青铜钥匙")
     }
     expect(searchSagProject).toHaveBeenCalledOnce()
+  })
+
+  it("按本章细纲选伏笔，只将明确安排的动作列为必做；旧检索索引中的设备不进入人物栏", async () => {
+    const sources: Record<string, unknown> = {
+      chapterOutline: "# 第5章\n- **一句话目标：** 船长核对签章\n场景：船长拿出旧船票。\n- **本章回收伏笔：** 铜印\n- **本章预埋伏笔：** 无",
+      retrieval: { entries: [{
+        chapterNumber: 4, chapterTitle: "启程", summary: "船长启程",
+        characterStates: "三艘新渡船：已交付；船长：已返岗",
+        foreshadowingChanges: "新增：交办单；新增：铜印：印着“东门”二字；回收：旧船票", timelineEvents: "",
+      }] },
+      fallbackForeshadowingStates: "F003 旧船票：未回收",
+    }
+    const pack = await buildContextPack(project, "写第5章", 5, {
+      categories: ["outline", "foreshadowing", "character_states"],
+      loadAdapter: { async load<T>(source: { name: string }) { return (sources[source.name] ?? "") as T } },
+    })
+    expect(pack.mustDo).toContain("本章回收伏笔：铜印")
+    expect(pack.chapterGoal).toBe("船长核对签章")
+    expect(pack.mustDo).not.toMatch(/交办单|旧船票|预埋伏笔/)
+    expect(pack.nextChapterAdvice).not.toMatch(/交办单|旧船票/)
+    expect(pack.foreshadowingStates.split("\n").sort()).toEqual(["回收：旧船票", "新增：铜印：印着“东门”二字"].sort())
+    expect(pack.characterStates).toBe("第4章：船长：已返岗")
+    expect(pack.mustAvoid).not.toContain("新渡船")
+  })
+
+  it("只有章号和上章遗留伏笔时，保留参考状态，必做和续写建议均为空", async () => {
+    const sources: Record<string, unknown> = {
+      chapterOutline: "# 第5章\n- **未回收伏笔：** 铜印",
+      snapshots: { foreshadowingSignals: ["新增：铜印"] },
+    }
+    const pack = await buildContextPack(project, "写第5章", 5, {
+      categories: ["outline", "foreshadowing"],
+      loadAdapter: { async load<T>(source: { name: string }) { return (sources[source.name] ?? "") as T } },
+    })
+    expect(pack.foreshadowingStates).toBe("新增：铜印")
+    expect([pack.chapterGoal, pack.mustDo, pack.nextChapterAdvice]).toEqual(["", "", ""])
   })
 
   it("失败时保留章纲，下一阶段重试并取得原文证据", async () => {

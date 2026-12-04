@@ -22,7 +22,7 @@ const KIND_BY_PREFIX: Record<string, ForeshadowingChangeKind> = {
 
 /**
  * Strip action prefixes and derive a short name + full description.
- * Order: quoted name → keyword split → punctuation split → slice(0, 18).
+ * Order: explicit name → quoted name → keyword split → punctuation split → slice(0, 18).
  */
 export function normalizeForeshadowingName(text: string): { name: string; description: string } {
   const cleaned = text
@@ -33,6 +33,9 @@ export function normalizeForeshadowingName(text: string): { name: string; descri
   if (!cleaned) {
     return { name: "", description: "" }
   }
+
+  const named = /^([^：:，,。；;“”"'\n]{1,24})[：:]\s*\S/u.exec(cleaned)
+  if (named) return { name: named[1].trim().slice(0, 18), description: cleaned }
 
   const quoted = cleaned.match(/[“"']([^“”"']{1,24})[”"']/u)
   if (quoted?.[1]) {

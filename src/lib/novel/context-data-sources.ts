@@ -24,7 +24,7 @@ import { loadFanficCanonBody } from "./fanfic-canon"
 import type { DataSource, ContextLoadContext } from "./context-data-source"
 import type { RetrievalEntry } from "./retrieval"
 import { createRetrievalStore } from "./refresh-memory"
-import { loadCharacterStates } from "./character-state"
+import { isWritingCharacterState, loadCharacterStates } from "./character-state"
 import { loadForeshadowingTracker } from "./foreshadowing-tracker"
 import { loadTimeline } from "./timeline"
 import type { DataSourceCategory } from "./classification"
@@ -305,7 +305,8 @@ const fallbackCharacterStatesDataSource: DataSource<string> = {
   priority: 7,
   async load(context) {
     const state = await loadCharacterStates(context.projectPath)
-    const rows = await visibleMemoryRows(context, state.characters, (p) => [p.lastUpdatedChapter])
+    const people = state.characters.filter(isWritingCharacterState)
+    const rows = await visibleMemoryRows(context, people, (p) => [p.lastUpdatedChapter])
     return rows.map((p) => `${p.characterName}：${p.status}`).join("\n")
   },
 }

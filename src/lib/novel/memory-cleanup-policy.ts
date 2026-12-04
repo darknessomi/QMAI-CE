@@ -37,8 +37,13 @@ export function filterRemovedMemories(snapshot: ChapterSnapshot, policy: MemoryC
   if (!removed.size) return snapshot
   const next = { ...snapshot }
   if (snapshot.memories) {
-    next.memories = snapshot.memories.filter((m) => !MEMORY_FIELDS.some((field) =>
-      field === m.field && removed.has(memoryRemovalKey({ chapterNumber: snapshot.chapterNumber, field, text: m.text }))))
+    next.memories = snapshot.memories.filter(m => {
+      // 旧版在人名栏清理过的同一条记录，读成事件后仍遵守原删除决定。
+      const field = m.reclassifiedFrom ?? m.field
+      return !MEMORY_FIELDS.some(f => f === field && removed.has(memoryRemovalKey({ chapterNumber: snapshot.chapterNumber, field: f, text: m.text })))
+    })
+    const keptEvents = new Set(next.memories.filter(m => m.field === "events").map(m => m.text))
+    next.events = snapshot.events.filter(text => keptEvents.has(text))
   }
   const deleted: string[] = []
   for (const field of MEMORY_FIELDS) {

@@ -5,10 +5,35 @@ import { buildMemoryProjection } from "./memory-rebuild"
 import { collectItemRecords } from "./item-category"
 import { normalizeChapterSnapshot } from "./snapshot-format"
 import type { ChapterMemory } from "./chapter-memory-records"
+import { verifyExtractedChapterMemories } from "./chapter-memory-records"
+import { filterRemovedMemories } from "./memory-cleanup-policy"
 
 const snap = (chapterNumber: number, memories: ChapterMemory[]) => normalizeChapterSnapshot({ chapterNumber, formatVersion: 2, memories })!
 
 describe("带原文的章节记忆", () => {
+  it("新提取和旧快照都将误分的设备或项目进展归为事件，保留证据、角色职责及清理决定", async () => {
+    const rows: ChapterMemory[] = [
+      { field: "characterStateChanges", subject: "三艘新渡船", text: "渡船交付", quote: "三艘新渡船已经交付。" },
+      { field: "characterStateChanges", subject: "渡口改建项目", text: "完成验收", quote: "渡口改建项目完成验收。" },
+      { field: "characterStateChanges", subject: "渡口改建项目负责人", text: "离任", quote: "渡口改建项目负责人今天离任。" },
+      { field: "newCanonFacts", subject: "三艘新渡船", text: "准载十人", quote: "每艘渡船准载十人。" },
+      { field: "events", subject: "轮渡公司", text: "完成验收", quote: "轮渡公司完成了另一处码头的验收。" },
+    ]
+    const { memories } = await verifyExtractedChapterMemories(rows, rows.map(m => m.quote).join(""), async () => { throw new Error("引文均来自原稿") })
+    const old = snap(4, rows)
+    expect(memories).toEqual(old.memories)
+    expect(memories.slice(0, 2)).toEqual(rows.slice(0, 2).map(m => ({ ...m, field: "events", reclassifiedFrom: "characterStateChanges" })))
+    expect(old.events).toEqual(["渡船交付", "完成验收"])
+    expect(old.newCanonFacts).toEqual(["准载十人"])
+    expect(buildMemoryProjection([old]).characters.characters.map(c => c.characterName)).toEqual(["渡口改建项目负责人"])
+    const kept = filterRemovedMemories(snap(4, memories), { version: 1, kept: [], removed: [
+      { chapterNumber: 4, field: "characterStateChanges", text: "渡船交付" },
+      { chapterNumber: 4, field: "characterStateChanges", text: "完成验收" },
+    ] })
+    expect(kept.events).toEqual(["完成验收"])
+    expect(kept.memories?.some(m => m.text === "渡船交付")).toBe(false)
+    expect(kept.memories?.filter(m => m.text === "完成验收")).toEqual([rows[4]])
+  })
   it("人物状态只用有证据的同人别名，旧快照猜出的同姓不能覆盖具名身份", () => {
     const legacy = normalizeChapterSnapshot({ chapterNumber: 1, characterAliases: { "甲主任": ["小于"] } })!
     const sample = snap(3, [

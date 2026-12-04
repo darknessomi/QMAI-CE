@@ -8,7 +8,7 @@ import { matchesPersonaName } from "./persona-skill-context"
 import { loadPersonaSkillIndex } from "./persona-skill-store"
 import { normalizePersonaName } from "./persona-skill-types"
 import { readContextMd } from "./tracking-files"
-import { loadCharacterStates } from "./character-state"
+import { isWritingCharacterState, loadCharacterStates } from "./character-state"
 import { hasReadableHistory } from "./ai-exclude-chapters"
 import { loadForeshadowingTracker } from "./foreshadowing-tracker"
 import {
@@ -81,7 +81,7 @@ export async function buildSectionBriefing(
 
     if (charStore || asOf) {
       for (const name of characterNames) {
-        const match = charStore?.characters.find(c => c.characterName === name && visible(c.lastUpdatedChapter))
+        const match = charStore?.characters.find(c => c.characterName === name && visible(c.lastUpdatedChapter) && isWritingCharacterState(c))
           ?? asOf?.characters.characters.find(c => c.characterName === name)
         if (match) {
           const parts: string[] = [`**${match.characterName}**`]
@@ -141,7 +141,8 @@ export async function buildSectionBriefing(
     const sources = [f.plantedChapter, ...f.advancedChapters, ...(f.resolvedChapter ? [f.resolvedChapter] : [])]
     if (sources.some(n => n >= chapterNumber || (readable && !readable.has(n)))) return false
     // 细纲中明确提到了该伏笔的描述
-    if (foreshadowingHints.some((hint) => f.description.includes(hint) || hint.includes(f.description.slice(0, 10)))) {
+    if ((f.name && matchingText.includes(f.name))
+      || (f.description && foreshadowingHints.some(hint => f.description.includes(hint) || hint.includes(f.description.slice(0, 10))))) {
       return true
     }
     // 出场角色与该伏笔关联

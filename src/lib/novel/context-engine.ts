@@ -25,6 +25,8 @@ import {
   type DataSourceLoadAdapter,
 } from "./context-data-source"
 import { getDataSourcesForCategories } from "./context-data-sources"
+import { parseForeshadowingChange } from "./foreshadowing-normalize"
+import { isNonCharacterSubject } from "./chapter-memory-records"
 import type { DataSourceCategory } from "./classification"
 import {
   buildOutlineContext,
@@ -177,7 +179,10 @@ export async function buildContextPack(
     return { pack: await buildContextPackFromRawData(rawData, context), chapterOutline: rawData.chapterOutline ?? "" }
   })
   options?.signal?.throwIfAborted()
-  if (!semantic || !wantsSearch) return pack
+  const selectForeshadowing = (searchText: string) => selectForeshadowingStates(
+    pack.foreshadowingStates, context.chapterNumber ? [context.task, chapterOutline, searchText].join("\n") : undefined,
+  )
+  if (!semantic || !wantsSearch) return { ...pack, foreshadowingStates: selectForeshadowing(pack.searchResults) }
 
   let scopeKey: string | undefined
   let evidence: ChapterSearchEvidence
@@ -199,12 +204,14 @@ export async function buildContextPack(
     options?.signal?.throwIfAborted()
     evidence = { chapterNumber: context.chapterNumber, scopeKey, text: "", warning: `本轮未取得 SAG2 原文证据：${error instanceof Error ? error.message : String(error)}` }
   }
+  const anchors = new Set(evidence.sources?.map(source => source.anchor))
+  const citedProse = evidence.text.split("\n").filter(line => !anchors.has(line)).join("\n")
   return {
     ...pack,
     sagEvidence: evidence,
     searchResults: evidence.text,
     graphSearchResults: "",
-    foreshadowingStates: mergeForeshadowingSignals(pack.foreshadowingStates.split("\n"), evidence.text),
+    foreshadowingStates: selectForeshadowing(citedProse),
   }
 }
 
@@ -282,7 +289,14 @@ async function buildContextPackFromRawData(
   const retrievalCharacterStates = joinNonEmpty(
     visibleLookbackEntries
       .filter((e) => e.characterStates && e.characterStates !== "无明显变化")
-      .map((e) => `第${e.chapterNumber}章：${e.characterStates}`),
+      .flatMap((e) => {
+        // 旧卷索引将多条「主体：状态」合写成一行，可能早于快照分类修正。
+        const states = e.characterStates.split(/[；\n](?=[^；\n：:]+[：:])/u).filter(state => {
+          const subject = /^([^：:]+)[：:]/u.exec(state)?.[1]
+          return !subject || !isNonCharacterSubject(subject)
+        }).join("；")
+        return states ? [`第${e.chapterNumber}章：${states}`] : []
+      }),
     "\n",
   )
   const retrievalTimeline = joinNonEmpty(
@@ -293,7 +307,7 @@ async function buildContextPackFromRawData(
   )
   const retrievalForeshadowingSignals = visibleLookbackEntries
     .filter((e) => e.foreshadowingChanges && e.foreshadowingChanges !== "无")
-    .flatMap((e) => e.foreshadowingChanges.split("\n").filter(Boolean))
+    .flatMap((e) => e.foreshadowingChanges.split(/\n|；(?=(?:新增|新埋|推进|回收)(?:伏笔)?[：:])/u).filter(Boolean))
 
   // 合并快照数据和降级数据，优先使用 retrieval 索引
   const snapshotRecentSummaries = Array.isArray(rawData.snapshots?.recentSummaries)
@@ -318,15 +332,9 @@ async function buildContextPackFromRawData(
   const snapshotForeshadowingSignals = Array.isArray(rawData.snapshots?.foreshadowingSignals)
     ? rawData.snapshots.foreshadowingSignals
     : []
-  const foreshadowingSignals = retrievalForeshadowingSignals.length > 0
-    ? retrievalForeshadowingSignals
-    : snapshotForeshadowingSignals
-  const foreshadowingStates = mergeForeshadowingSignals(
-    foreshadowingSignals.length > 0 
-      ? foreshadowingSignals 
-      : [rawData.fallbackForeshadowingStates].filter(Boolean),
-    searchResults,
-  )
+  const foreshadowingStates = [
+    rawData.fallbackForeshadowingStates, ...retrievalForeshadowingSignals, ...snapshotForeshadowingSignals,
+  ].filter(Boolean).join("\n")
   
   const outlineLayers = rawData.outline && typeof rawData.outline === "object"
     && typeof rawData.outline.full === "string"
@@ -406,13 +414,12 @@ async function buildContextPackFromRawData(
     writingStyle: rawData.writingStyle ?? "",
     searchResults,
     graphSearchResults: rawData.graphSearchResults ?? "",
-    mustDo: buildMustDo(chapterGoal, previousChapterEnding, foreshadowingStates),
+    mustDo: buildMustDo(chapterGoal, previousChapterEnding, rawData.chapterOutline ?? ""),
     mustAvoid: buildMustAvoid(rawData.canonRules ?? "", timeline, characterStates, rawData.sourceCanon),
     nextChapterAdvice: buildNextChapterAdvice({
       chapterGoal,
       recentSummaries,
       previousChapterEnding,
-      foreshadowingStates,
       timeline,
       searchResults,
     }),
@@ -444,48 +451,40 @@ export function selectLookbackChapterNumbers(chapterNumber: number, lookback: nu
   return result
 }
 
-function mergeForeshadowingSignals(signals: string[], searchResults: string): string {
-  const normalized = signals
-    .map((signal) => signal.trim())
-    .filter(Boolean)
-
-  if (normalized.length === 0 && !searchResults.trim()) return ""
-
-  const unresolved = normalized.filter(signal => /未回收|未解决|新增伏笔/i.test(signal))
-  const repeated = unresolved.filter(signal => {
-    const keyword = signal.split(/[：:]/)[0]?.trim()
-    return keyword && searchResults.includes(keyword)
-  })
-
-  const sections = [normalized.join("\n")]
-  if (repeated.length > 0) {
-    const names = repeated
-      .map(signal => signal.split(/[：:]/)[0]?.trim())
-      .filter(Boolean)
-    sections.push(`以下伏笔近期反复出现，但尚未明显推进，需注意是否在本章继续铺设或回收：${Array.from(new Set(names)).join("、")}`)
+function selectForeshadowingStates(signals: string, matchingText?: string): string {
+  const lines = signals.split("\n").map(line => line.trim()).filter(Boolean)
+  if (matchingText === undefined) return [...new Set(lines)].join("\n")
+  const selected = new Map<string, string>()
+  for (const line of lines) {
+    const change = parseForeshadowingChange(line.replace(/^F\d+\s+/u, "").replace(/^新埋伏笔[：:]/u, "新增："))
+    if (change && change.name.length >= 2 && matchingText.includes(change.name)) {
+      selected.set(change.name, line)
+    }
   }
-  return sections.filter(Boolean).join("\n\n")
+  return [...selected.values()].join("\n")
 }
 
 function buildChapterGoal(outline: string, chapterOutline: string, chapterNumber?: number): string {
-  const parts: string[] = []
-  const fromOutline = extractChapterGoal(outline, chapterNumber)
-  const fromChapterOutline = extractChapterGoal(chapterOutline, chapterNumber)
-  if (fromOutline) parts.push(fromOutline)
-  if (fromChapterOutline && !parts.includes(fromChapterOutline)) parts.push(fromChapterOutline)
-  return parts.join("\n")
+  const explicit = chapterOutline && !chapterOutline.startsWith("【章纲来源：")
+    ? chapterOutline.replace(/\*\*/g, "").match(/^[ \t]*(?:[-*][ \t]+)?(?:一句话目标|本章目标|章节目标)[：:][ \t]*(\S[^\n]*)$/mu)?.[1].trim()
+    : ""
+  const goals = [extractChapterGoal(outline, chapterNumber), explicit || extractChapterGoal(chapterOutline, chapterNumber)]
+  return [...new Set(goals.filter(Boolean))].join("\n")
 }
 
-function buildMustDo(chapterGoal: string, previousChapterEnding: string, foreshadowingStates: string): string {
+function buildMustDo(chapterGoal: string, previousChapterEnding: string, chapterOutline: string): string {
   const items: string[] = []
   chapterGoal.split("\n").map((line) => line.trim()).filter(Boolean).forEach((line) => items.push(`- ${line}`))
   if (previousChapterEnding.trim()) {
     items.push(i18n.t("novel.contextPack.mustDo.previousChapterEnding", { value: previousChapterEnding.trim() }))
   }
-  if (foreshadowingStates.trim()) {
-    const firstForeshadowing = foreshadowingStates.split("\n").find(Boolean)
-    if (firstForeshadowing) {
-      items.push(i18n.t("novel.contextPack.mustDo.foreshadowing", { value: firstForeshadowing.trim() }))
+  // 卷纲兜底可覆盖整个故事；只有本章细纲的明确动作才单列为必做。
+  if (!chapterOutline.startsWith("【章纲来源：")) {
+    for (const line of chapterOutline.split("\n")) {
+      const match = /^\s*(?:[-*]\s+)?(本章(?:预埋|埋设|推进|回收)伏笔)[：:]\s*(.+)$/u.exec(line.replace(/\*\*/g, ""))
+      if (match && !/^(?:无|暂无|无须|不适用|未填|[-—]+)[。\s]*$/u.test(match[2].trim())) {
+        items.push(`- ${match[1]}：${match[2].trim()}`)
+      }
     }
   }
   return items.join("\n")
@@ -512,7 +511,6 @@ function buildNextChapterAdvice(input: {
   chapterGoal: string
   recentSummaries: string[]
   previousChapterEnding: string
-  foreshadowingStates: string
   timeline: string
   searchResults: string
 }): string {
@@ -522,12 +520,6 @@ function buildNextChapterAdvice(input: {
   }
   if (input.chapterGoal.trim()) {
     advice.push(i18n.t("novel.contextPack.nextChapterAdvice.chapterGoal", { value: input.chapterGoal.trim() }))
-  }
-  if (input.foreshadowingStates.trim()) {
-    const firstForeshadowing = input.foreshadowingStates.split("\n").find(Boolean)
-    if (firstForeshadowing) {
-      advice.push(i18n.t("novel.contextPack.nextChapterAdvice.foreshadowing", { value: firstForeshadowing.trim() }))
-    }
   }
   if (input.timeline.trim()) {
     advice.push(i18n.t("novel.contextPack.nextChapterAdvice.timeline", { value: input.timeline.trim() }))
@@ -875,24 +867,10 @@ export async function searchGraphRelevantContent(
 function extractChapterGoal(outline: string, chapterNumber?: number): string {
   if (!chapterNumber || !outline) return ""
   const cleaned = outline.replace(/^---[\s\S]*?---\s*/m, "").trim()
-  for (const line of cleaned.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    const compact = trimmed.replace(/\s+/g, "")
-    for (const label of chapterLabels(chapterNumber)) {
-      if (compact.includes(label)) {
-        const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-        const rest = trimmed.replace(new RegExp(`^#*\\s*${escapedLabel}[：:、\\s-]*`), "").trim()
-        return (rest || cleaned).slice(0, 2500)
-      }
-    }
-    const englishMatch = trimmed.match(new RegExp(`^#*\\s*Chapter\\s*${chapterNumber}[：:\\s-]*(.+)?$`, "i"))
-    if (englishMatch) {
-      return ((englishMatch[1] ?? "").trim() || cleaned).slice(0, 2500)
-    }
-  }
-  if (includesChapterMarker(cleaned, chapterNumber)) return cleaned.slice(0, 2500)
-  return ""
+  // 只有章号的标题没有目标。把整份章纲作为兜底会把「未回收伏笔」也提升为必做。
+  const marker = `(?:第\\s*(?:0*${chapterNumber}|${numberToChineseChapter(chapterNumber)})\\s*章|Chapter\\s*0*${chapterNumber}\\b)`
+  const heading = new RegExp(`^[ \\t]*#{0,6}[ \\t]*${marker}[：:、 \\t—-]*([^\\r\\n]*)`, "im").exec(cleaned)
+  return heading?.[1].trim().slice(0, 2500) ?? ""
 }
 
 interface FieldConfig {
