@@ -34,7 +34,7 @@ git -C ../SAG-Wiki diff --name-status "$reviewed" "$tip"
 先扫提交主题和文件清单。对可能相关的提交打开具体差异，再沿 QMAI 调用链核对。混合 PR 可只取其中一项修复。判断依据是能否指出具体写作场景、QMAI 的现有入口，以及采纳后会改变什么行为。
 
 - 中文章节分词与分块、长篇前文召回、SAG2 排序和 JEV 证据评分，先看 `src-tauri/src/commands/sag/` 和 `src/lib/sag-search.ts`。
-- 续写上下文、人物设定与伏笔检索、原文引用定位、查重，沿 `src/lib/novel/context-engine.ts`、`src/lib/novel/search-adapter.ts` 或 `src/lib/dedup-candidates.ts` 核对。尤其留意来源章节范围、上一章草稿的可读边界和原文行号。
+- 续写上下文、人物设定与伏笔检索、原文引用定位，沿 `src/lib/novel/context-engine.ts` 和 `src/lib/novel/search-adapter.ts` 核对。尤其留意来源章节范围、上一章草稿的可读边界和原文行号。
 - 默认跳过表格与公式专用处理、导入的 Agent 聊天、上游 CLI、桌面控件和发布事项。如果同一提交也修复了普通章节正文可触发的问题，只评估这部分。排序文件仅改测试构造参数时，核实生产逻辑后再下结论。
 
 报告标签、检查区间和结论。推荐同步的项给出上游提交、QMAI 受影响入口和可验证的写作场景。全部无关时直接给出跳过理由。普通检查到此完成；用户要求移植时再改代码并验证对应入口。

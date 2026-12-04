@@ -2,12 +2,12 @@
 name: qmai-mcp
 description: 调用本机青幕写作 MCP，后台发起写作并查询实际阶段、工具状态和问题，也支持书架、文档保存、标题、记忆提取、章节排版及来源记忆清理与撤销。写作进度最多跟踪 30 分钟。
 metadata:
-  version: 1.6.2
+  version: 1.6.3
 ---
 
 # qmai-mcp
 
-版本：1.6.2
+版本：1.6.3
 
 青幕写作需要保持打开，并且设置里的 MCP 开关已打开。工具通过本机 MCP 服务 `qmai` 调用。
 
@@ -27,7 +27,7 @@ MCP 写作沿用桌面端保存的 JEV 配置。写第 N 章时，可读取此�
 - `stop_writing`：停止当前项目正在进行的写作生成，与界面「停止生成」相同。可选 `projectPath`。没有进行中的生成时会说明。停下后，对话记录里的助手消息是「已停止生成。」
 - `save_document`：保存章节或大纲的完整 Markdown。不排版，不提取记忆。编辑器有未保存修改时拒绝，除非 `overwrite` 为 true。
 - `update_document_title`：修改标题，同时更新 frontmatter、一级标题和文件名。
-- `extract_memory`：章节或大纲摄取。非正式章节默认拒绝。
+- `extract_memory`：将章节的续写记忆及原文依据存入快照，或提取大纲中的规划。
 - `format_chapter`：只排版章节正文，与编辑器「一键排版」相同。
 
 ## 写作进度
@@ -52,13 +52,15 @@ MCP 写作沿用桌面端保存的 JEV 配置。写第 N 章时，可读取此�
 
 ## 记忆维护
 
+以下工具对应「清理写作记忆」。在桌面端选择「维护工具 → 清理历史人物与实体 → 一键清理实体目录」，可将目录内所有文件压缩为 ZIP。校验通过后移除目录，之后可点「从 ZIP 恢复」。
+
 先 `get_maintenance_status` 查看当前项目、六类记忆的扫描摘要、四项数量及认知字数阈值、提醒设置和 `availableModels`。维护只针对当前打开的书，切书先用 `open_bookshelf`。可用 `update_maintenance_settings` 调整 `enabled`、`limits`（cognition、characters、foreshadowing、timeline）、`cognitionChars` 和默认检测 `model`。超量只提醒，由用户选择清理；同项目最多每七天提醒一次。
 
 - `scan_memory_cleanup`：后台检测，返回 `runId`、`projectPath` 和进度路径。可传完整 `model` ID，不改变界面模型；可选 `fields` 为 knowledgeChanges、characterStateChanges、foreshadowingChanges、timelineEvents、newCanonFacts、conflicts，可用 `fromChapter`、`toChapter` 限定正文章节范围。省略范围时扫描全部有效快照。扫描不会删除来源。
 - `get_maintenance_progress`：按启动返回的 `projectPath`、`runId` 查询，配合 `afterRevision`、`waitMs: 30000` 等待变化。终态为 completed、failed、cancelled、interrupted；重启不会自动重跑。`persistenceError` 表示磁盘进度可能滞后。不要将启动成功当成维护完成。
 - `get_memory_cleanup_result`：扫描完成后分页查看 `issues`，包括删除条目、保留依据、理由和置信度。可指定 `scanId`；`offset` 默认 0，`limit` 默认 20、最大 100。
 - `keep_memory_cleanup_issues`：传 `scanId` 和明确 `issueIds`，把误判候选加入项目保留白名单，之后不再建议同组候选。
-- `apply_memory_cleanup`：传原 `scanId` 和审查后的明确 `issueIds`，后台先备份，再从快照来源删除并同步四类 JSON、正式记忆/追踪 Markdown、检索资料、人物 Skill 和图谱。不会修改正文或大纲。来源修订变化、候选保留依据冲突或相关编辑器有未保存修改时拒绝执行。完成结果带 `cleanupId`。
+- `apply_memory_cleanup`：传原 `scanId` 和审查后的明确 `issueIds`。后台先备份，从快照移除所选条目，再刷新受影响的写作记忆和检索数据。来源修订变化、候选保留依据冲突或相关编辑器有未保存修改时拒绝执行。完成结果带 `cleanupId`。
 - `undo_memory_cleanup`：撤销最近一次清理，可传原 `cleanupId` 防止撤销错任务。后台恢复实际改动的文件并同步索引；相关文件清理后已有新修改时拒绝覆盖，保留备份。
 - `stop_maintenance_task`：只取消扫描，传 `projectPath`、`runId`。清理和撤销同步期间不能中断，清理完成后可以撤销。
 

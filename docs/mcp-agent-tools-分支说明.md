@@ -21,12 +21,14 @@ MCP 写作沿用桌面端保存的 JEV 配置。配置 JEV 后，普通写作也
 - `stop_writing`：停止当前项目正在进行的写作生成，与界面「停止生成」相同。可选 `projectPath`。没有进行中的生成时会说明。
 - `save_document`：原子保存章节或大纲 Markdown。不排版，不改正式稿状态，不提取记忆。编辑器有未保存修改时拒绝，除非 `overwrite` 为 true。
 - `update_document_title`：修改 frontmatter 标题、一级标题和文件名。同名或章节号冲突时拒绝。
-- `extract_memory`：章节走 `ingestChapter`，大纲走 `ingestOutline`。不排版正文。非正式章节默认拒绝，只有 `allowDraft: true` 才提取草稿。
+- `extract_memory`：章节走 `ingestChapter`，保存带原文依据的写作记忆快照。大纲走 `ingestOutline`，提取规划。需要排版时单独调用 `format_chapter`。提取草稿需显式传入 `allowDraft: true`，草稿状态由作者确认。
 - `format_chapter`：与编辑器「一键排版」相同，只接受章节路径。
 
 路径必须落在该项目的 `QM/` 或 `wiki/` 章节、大纲目录内。正文和大纲没有删除工具。写作对话里仍然不会自动调用写正文、写大纲或写记忆。
 
 ## 记忆维护
+
+以下工具对应桌面端的「清理写作记忆」，处理快照里的记忆条目。在桌面端选择「维护工具 → 清理历史人物与实体 → 一键清理实体目录」，可将目录内所有文件压缩为 ZIP。校验通过后移除目录，之后可点「从 ZIP 恢复」。
 
 先 `get_maintenance_status` 查看当前项目、六类记忆的扫描摘要、四项数量及认知字数阈值、提醒设置和 `availableModels`。维护只针对当前打开的书，切书先用 `open_bookshelf`。可用 `update_maintenance_settings` 调整 `enabled`、`limits`（cognition、characters、foreshadowing、timeline）、`cognitionChars` 和默认检测 `model`。超量只提醒，由用户选择清理；同项目最多每七天提醒一次。
 
@@ -34,7 +36,7 @@ MCP 写作沿用桌面端保存的 JEV 配置。配置 JEV 后，普通写作也
 - `get_maintenance_progress`：按启动返回的 `projectPath`、`runId` 查询，配合 `afterRevision`、`waitMs: 30000` 等待变化。终态为 completed、failed、cancelled、interrupted；重启不会自动重跑。`persistenceError` 表示磁盘进度可能滞后。不要将启动成功当成维护完成。
 - `get_memory_cleanup_result`：扫描完成后分页查看 `issues`，包括删除条目、保留依据、理由和置信度。可指定 `scanId`；`offset` 默认 0，`limit` 默认 20、最大 100。
 - `keep_memory_cleanup_issues`：传 `scanId` 和明确 `issueIds`，把误判候选加入项目保留白名单，之后不再建议同组候选。
-- `apply_memory_cleanup`：传原 `scanId` 和审查后的明确 `issueIds`，后台先备份，再从快照来源删除并同步四类 JSON、正式记忆/追踪 Markdown、检索资料、人物 Skill 和图谱。不会修改正文或大纲。来源修订变化、候选保留依据冲突或相关编辑器有未保存修改时拒绝执行。完成结果带 `cleanupId`。
+- `apply_memory_cleanup`：传原 `scanId` 和审查后的明确 `issueIds`。后台先备份，从快照移除所选条目，再刷新受影响的写作记忆和检索数据。来源修订变化、候选保留依据冲突或相关编辑器有未保存修改时拒绝执行。完成结果带 `cleanupId`。
 - `undo_memory_cleanup`：撤销最近一次清理，可传原 `cleanupId` 防止撤销错任务。后台恢复实际改动的文件并同步索引；相关文件清理后已有新修改时拒绝覆盖，保留备份。
 - `stop_maintenance_task`：只取消扫描，传 `projectPath`、`runId`。清理和撤销同步期间不能中断，清理完成后可以撤销。
 
