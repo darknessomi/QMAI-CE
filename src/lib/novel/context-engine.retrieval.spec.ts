@@ -127,13 +127,29 @@ describe("写作证据", () => {
     expect(searchSagProject).toHaveBeenCalledOnce()
   })
 
-  it("失败时保留章纲，警告与证据分开", async () => {
-    vi.mocked(searchSagProject).mockRejectedValue(new Error("模型服务不可用"))
+  it("失败时保留章纲，下一阶段重试并取得原文证据", async () => {
+    vi.mocked(searchSagProject)
+      .mockRejectedValueOnce(new Error("模型服务不可用"))
+      .mockResolvedValue([{ path: "/project/QM/chapters/one.md", title: "第一章", content: "船已靠岸。", startLine: 5, endLine: 5, score: 0.9 }])
     const pack = await buildContextPack(project, "写第5章", 5, options)
     expect(pack.outline).toContain("周羽赶赴渡口")
     expect(pack.sagEvidence?.warning).toContain("模型服务不可用")
     expect(pack.searchResults).toBe("")
     expect(novelMixedSearch).not.toHaveBeenCalled()
+
+    const next = await buildContextPack(project, "写第5章", 5, { ...options, evidence: pack.sagEvidence })
+    expect(searchSagProject).toHaveBeenCalledTimes(2)
+    expect(next.sagEvidence?.warning).toBeUndefined()
+    expect(next.searchResults).toContain("船已靠岸。")
+  })
+
+  it("成功但零命中时，下一阶段复用空结果", async () => {
+    vi.mocked(searchSagProject).mockResolvedValue([])
+    const first = await buildContextPack(project, "写第5章", 5, options)
+    const next = await buildContextPack(project, "写第5章", 5, { ...options, evidence: first.sagEvidence })
+    expect(searchSagProject).toHaveBeenCalledOnce()
+    expect(next.sagEvidence?.warning).toBeUndefined()
+    expect(next.searchResults).toBe("")
   })
 
   it("已保存的配置无法读取时保留本章章纲并告知错误", async () => {

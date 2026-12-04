@@ -187,7 +187,7 @@ export async function buildContextPack(
     const outline = chapterOutline.slice(0, 950)
     const goal = pack.chapterGoal.slice(0, 350)
     scopeKey = JSON.stringify([pp, beforeChapter, scope.fingerprint, outline, goal, context.config.searchTopK, jev.config?.endpoint, jev.config?.model])
-    if (options?.evidence?.scopeKey === scopeKey) {
+    if (options?.evidence?.scopeKey === scopeKey && !options.evidence.warning) {
       evidence = options.evidence
     } else {
       const query = [context.task.slice(0, 650), goal, outline].filter(Boolean).join("\n")
