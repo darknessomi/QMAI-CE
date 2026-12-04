@@ -18,7 +18,7 @@ export function PanelHeaderWithHelp({
   title,
   helpKey,
   helpTitle,
-  className = "text-sm font-semibold text-foreground transition-colors hover:text-primary",
+  className = "text-sm font-semibold text-foreground",
 }: PanelHeaderWithHelpProps) {
   const helpUrl = helpKey ? getHelpLinkUrl(helpKey) : null
 
@@ -28,7 +28,7 @@ export function PanelHeaderWithHelp({
         <span
           role="button"
           tabIndex={0}
-          className={`cursor-pointer ${className}`}
+          className={`cursor-pointer transition-colors hover:text-primary ${className}`}
           title={helpTitle ?? `${title}使用说明`}
           onClick={(e) => {
             e.stopPropagation()

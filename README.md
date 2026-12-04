@@ -35,9 +35,21 @@
 
 ## 长篇写到后半，也接得住前文
 
-交出钥匙那一晚，他还叫「阿九」。几十章后再出场，人人都喊他「九叔」。当年钥匙究竟交到了谁手里？青幕用 SAG2 检索配合 JEV，能顺着人名与旧称翻回当初那几行正文，连同出处一并带进续写。即便回头修订旧章，引用的历史依据也只取自那一章之前、允许 AI 读取的定稿。
+交出钥匙那一晚，他还叫「阿九」。几十章后再出场，人人都喊他「九叔」。当年钥匙究竟交到了谁手里？配置决策模型后，青幕用 SAG2 检索顺着人名与旧称翻回当初那几行正文，连同出处一并带进续写。即便回头修订旧章，引用的历史依据也严格限定在那一章之前、允许 AI 读取的定稿（以及上一章草稿正文）内。
 
 读者亲眼见过那次交接，追查钥匙的人却不在场——他凭什么一开口就咬定是九叔？青幕把人物当下的见闻和读者已知的线索分开记录。审稿时可以对照前文，判断这里是漏写了一场戏，还是某句对白说早了。
+
+## 技术路线
+
+青幕采用 **SAG2 原文检索 + LLM Wiki 结构化记忆** 的混合路线：用 SAG2 取代传统向量 RAG 的检索环节，同时保留 LLM Wiki 的资料整理与记忆沉淀流程。
+
+只为查回前文时，不必先提取实体——SAG2 直接对本地章节正文与已有设定页建立全文索引，按线索跨章找回原句与行号出处。但长篇续写不仅要「查得到」，还要在章纲未提及时仍自动遵守「谁已知道秘密、谁尚不知情」「哪些伏笔待回收」等隐性约束，因此青幕保留了定稿后的「提取记忆」流程，把剧情状态沉淀为章节快照与结构化档案，并与未确认的草稿严格隔离。
+
+| 组成 | 解决什么问题 | 实现方式 | 未配置 / 未提取时 |
+| --- | --- | --- | --- |
+| **SAG2 原文检索层** | 跨章找回前文原句、出处与已有设定页 | 本地增量全文索引（建索引 0 次模型调用）+ 线索扩展 + JEV 证据评分 | 自动回退本地基础检索，不影响正常写作 |
+| **LLM Wiki 记忆层** | 自动携带人物状态、认知边界、关系变化与伏笔进度，并整理导入资料 | 资料导入整理为 Wiki 页面；小说定稿后经「提取记忆」生成章节快照与档案，草稿与正式记忆隔离 | 仍可直接检索前文正文，但续写不会自动带上整理好的剧情状态 |
+| **JEV 决策模型** | 驱动 SAG2 证据评分与跨章扩展，并辅助写作意图识别、页面查重与联网补搜判断 | 在「设置 → 模型设置 → 决策模型」接入兼容 JEV 协议的服务（支持商业托管或开源自部署） | 可不配置；停用或服务不可用时沿用原有大语言模型判断 |
 
 <details>
 <summary>查看 SAG2 的索引开销、续写耗时与证据召回率</summary>
@@ -58,11 +70,11 @@
 
 ## 许可证与致谢
 
-青幕 AI 写作由 Mochocyang 开发，衍生自 Yong Su 的 LLM Wiki。上游 QMAI 闭源后，darknessomi 从最后的开源版本继续维护社区版，移除了商业版账户体系与收费功能。社区版首次修改于 2026-11-18，沿用 GPL-3.0 许可证。[社区版起点 43fe9b9a](https://github.com/darknessomi/QMAI-CE/commit/43fe9b9a946d4836a7869fdcf0719c769695629e) · [LLM Wiki](https://github.com/nashsu/llm_wiki) · [社区版维护者](https://github.com/darknessomi) · [版权声明与 GPL-3.0 全文](LICENSE)
+青幕 AI 写作由 Mochocyang 开发，衍生自 Yong Su 的 LLM Wiki。上游 QMAI 闭源后，darknessomi 从最后的开源版本继续维护社区版，移除了商业版账户体系与收费功能。社区版首次修改于 2026-11-18，沿用 GPL-3.0 许可证。[社区版起点 43fe9b9a](https://github.com/darknessomi/QMAI-CE/commit/43fe9b9a946d4836a7869fdcf0719c769695629e) · [社区版维护者](https://github.com/darknessomi) · [版权声明与 GPL-3.0 全文](LICENSE)
 
-- **SAG2 检索。** 感谢 Zleap-AI 和 SAG-Wiki 贡献者。青幕的全文检索、线索扩展与 JEV 证据评分移植自 SAG-Wiki，随包保留上游 MIT 许可。[SAG2 技术说明](https://zleap.com/technology/sag2) · [研究论文](https://arxiv.org/abs/2610.22588v2) · [移植版本 b6940ac](https://github.com/Zleap-AI/SAG-Wiki/commit/b6940ac834b3b1ec651c0b49dc1b0c45d4d74c4a) · [MIT 许可全文](src-tauri/src/commands/sag/LICENSE)
+- **LLM Wiki 模式与工程起点。** 感谢 Andrej Karpathy 提出的 LLM Wiki 整理范式，以及 Yong Su 开源的 `llm_wiki` 项目。青幕的资料整理与结构化记忆沉淀延续了这一路线，并与 SAG2 检索配合使用。[Karpathy · LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) · [nashsu/llm_wiki](https://github.com/nashsu/llm_wiki)
+- **SAG2 检索与决策机制。** 感谢 Zleap-AI 和 SAG-Wiki 贡献者。青幕的全文检索、线索扩展与 JEV 证据评分移植自 SAG-Wiki，随包保留上游 MIT 许可；社区版也把同一套 JEV 决策接口复用于写作意图识别、页面查重与联网补搜判断。[SAG2 技术说明](https://zleap.com/technology/sag2) · [研究论文](https://arxiv.org/abs/2610.22588v2) · [移植版本 b6940ac](https://github.com/Zleap-AI/SAG-Wiki/commit/b6940ac834b3b1ec651c0b49dc1b0c45d4d74c4a) · [MIT 许可全文](src-tauri/src/commands/sag/LICENSE)
 - **创作与文风。** 项目的创作流程受到 webnovel-writer 启发，文风预设参考了 Writing DNA 的设计，去 AI 味功能的语料统计参考了 moxt.ai 的工作。[webnovel-writer](https://github.com/lingfengQAQ/webnovel-writer) · [writing-dna-skill](https://github.com/larashero3-dotcom/writing-dna-skill) · [lieflat-less-ai-tone](https://github.com/larashero3-dotcom/lieflat-less-ai-tone)
-- **早期贡献。** 原版 QMAI 的角色设计曾参考「女娲.skill」，原作者也在致谢中感谢 LINUX DO 社区的帮助。[女娲.skill](https://github.com/alchaincyf/nuwa-skill) · [LINUX DO](https://linux.do/) · [原版 README](https://github.com/darknessomi/QMAI-CE/blob/43fe9b9a946d4836a7869fdcf0719c769695629e/README.md)
 
 ## 下载与安装
 

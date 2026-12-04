@@ -500,8 +500,7 @@ export function SettingsView() {
         <div className="flex items-center gap-1.5 px-4 pb-2 pt-4 text-[0.6875rem] font-semibold uppercase tracking-wider">
           <PanelHeaderWithHelp
             title={t("settings.title")}
-            helpKey="settings"
-            className="cursor-pointer text-sidebar-foreground/65 transition-colors hover:text-sidebar-foreground"
+            className="text-sidebar-foreground/65"
           />
         </div>
         <nav aria-label="设置分类" data-ui="settings-navigation" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">

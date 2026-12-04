@@ -4,10 +4,7 @@
  * 用途：所有面板"标题 + 问号"的帮助超链接统一在这里管理。
  * 添加新链接：在 HELP_LINKS 里加一行即可。
  */
-const guide = "https://github.com/darknessomi/QMAI-CE"
 export const HELP_LINKS = {
-  settings: `${guide}#基本使用流程`,
-  review: `${guide}#-审查系统`,
   typeSafeJev: "https://docs.typesafe.ai/introduction/quickstart",
   openJev: "https://github.com/razorback16/openjev#run-your-own",
 } as const
