@@ -1,6 +1,6 @@
 # QMAI 插件作者指南
 
-> 第一次开发插件，可以先跟着[插件开发入门](getting-started.md)创建并安装一个字符计数工具。本文详述工具协议、Provider 接口和发布前的验收步骤。
+> 第一次开发插件，可以先跟着[插件开发入门](getting-started.md)创建并安装一个字符计数工具；使用脚手架、校验器和零依赖运行时助手见 [SDK 文档](../../sdk/README.md)。本文详述工具协议、Provider 接口和发布前的验收步骤。
 
 ---
 
@@ -8,7 +8,7 @@
 
 灵感素材、表单与提示词动作可以使用 SDK 的 `content-only` 模板。下面比较两类需要启动进程的插件。
 
-| | **工具插件**（v1） | **Provider 插件**（v2.0） |
+| | **工具插件** | **Provider 插件** |
 |---|---|---|
 | 它做什么 | 给 AI 加一个能调用的工具 | 给软件加一个**模型来源** |
 | 数据接触面 | 模型调用它时传进来的那一段 | **用户与模型的全部对话** |
@@ -197,7 +197,7 @@ Node 会**沿目录向上**找 `package.json` 来决定 `index.js` 是 CJS 还�
 
 ---
 
-## 3. 如果你要写 Provider 插件（v2.0）
+## 3. 如果你要写 Provider 插件
 
 Provider 插件 = MCP（给宿主管理）+ **一个 `127.0.0.1` 上的 OpenAI 兼容端点**（给宿主调模型）。
 
@@ -209,7 +209,7 @@ Provider 插件 = MCP（给宿主管理）+ **一个 `127.0.0.1` 上的 OpenAI �
 |---|---|
 | `QMAI_PROVIDER_PORT` | 宿主分配的端口，**只能在 `127.0.0.1` 上绑它** |
 | `QMAI_PROVIDER_TOKEN` | 每个插件一份的随机令牌，**必须校验** |
-| `QMAI_HOST_URL` / `QMAI_HOST_TOKEN` / `QMAI_PLUGIN_ID` | v1 就有的宿主能力面（v2.0 用得少） |
+| `QMAI_HOST_URL` / `QMAI_HOST_TOKEN` / `QMAI_PLUGIN_ID` | 宿主能力面（调用 `/host/*` 时使用） |
 
 ### 3.2 你至少要实现的
 
@@ -241,7 +241,7 @@ POST /v1/chat/completions    → 支持 stream:true 的 SSE
 - **缺了** → 该模型被丢弃（你会以为"我明明列出来了"）
 - **虚高** → 宿主按虚高的窗口塞上下文，上游直接 400，而报错完全看不出是我们的字段不准
 
-**声明真实的窗口。** 宿主已经把"用户输入下限"从插件 provider 上豁免了（v2.0 已修），所以你说 32768 就是 32768。
+**声明真实的窗口。** 宿主对插件 Provider 直接采用你声明的窗口大小，填 32768 就会按 32768 规划上下文。
 
 ### 3.3 SSE 的三条硬要求
 
@@ -302,9 +302,8 @@ Content-Type: application/json
 
 把请求用管道喂给你的插件，看回什么：
 
-```powershell
-$req = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"my_tool","arguments":{"text":"abc"}}}'
-$req | node index.js
+```sh
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"my_tool","arguments":{"text":"abc"}}}' | node index.js
 ```
 
 预期一行 JSON：`{"jsonrpc":"2.0","id":1,"result":{"content":[...]}}`。
@@ -312,11 +311,10 @@ $req | node index.js
 
 多请求要一起测（协议是长连接、按行分发）：
 
-```powershell
-@(
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-  '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-) -join "`n" | node index.js
+```sh
+printf '%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | node index.js
 ```
 
 **要专门试这三件事**：
@@ -326,24 +324,25 @@ $req | node index.js
 
 ### 第 2 层：Provider 端点自测（仅 provider 插件）
 
-```powershell
-$env:QMAI_PROVIDER_PORT = "51999"
-$env:QMAI_PROVIDER_TOKEN = "test-token"
-node index.js &           # 后台起
+```sh
+QMAI_PROVIDER_PORT=51999 QMAI_PROVIDER_TOKEN=test-token node index.js &
+PROVIDER_PID=$!
 
-# 1) 健康
-curl.exe -s http://127.0.0.1:51999/health
+# 1) 健康检查
+curl -s http://127.0.0.1:51999/health
 
 # 2) 无令牌必须 401
-curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:51999/v1/models
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:51999/v1/models
 
 # 3) 有令牌 200 且能列模型
-curl.exe -s -H "Authorization: Bearer test-token" http://127.0.0.1:51999/v1/models
+curl -s -H "Authorization: Bearer test-token" http://127.0.0.1:51999/v1/models
 
-# 4) 流式：看是否分多块 + 有 usage + 以 [DONE] 收尾
-curl.exe -s -N -H "Authorization: Bearer test-token" -H "Content-Type: application/json" `
-  -d '{"model":"x","stream":true,"messages":[{"role":"user","content":"hi"}]}' `
+# 4) 流式：检查是否分多块 + 带 usage + 以 [DONE] 收尾
+curl -s -N -H "Authorization: Bearer test-token" -H "Content-Type: application/json" \
+  -d '{"model":"x","stream":true,"messages":[{"role":"user","content":"hi"}]}' \
   http://127.0.0.1:51999/v1/chat/completions
+
+kill "$PROVIDER_PID"
 ```
 
 ### 第 3 层：装进 QMAI 用（**本地目录安装**）
@@ -382,7 +381,7 @@ curl.exe -s -N -H "Authorization: Bearer test-token" -H "Content-Type: applicati
 
 ### 5.3 版本与更新
 
-宿主目前**不支持自动更新**（第二期才做）。所以：
+宿主目前**不支持自动更新**，因此：
 - 改代码记得改 `version`，否则用户无法分辨新旧
 - 用户更新 = 卸载再装（数据目录 `<id>.data/` 会保留）
 
@@ -429,8 +428,7 @@ curl.exe -s -N -H "Authorization: Bearer test-token" -H "Content-Type: applicati
 A：能，但**推到仓库的必须是构建产物**（宿主不跑构建）。推荐 esbuild 打成单文件后提交。
 
 **Q：能读用户的正文吗？**
-A：只有申请了 `fs:project-read` 且用户勾选才行，而且只能在项目根目录内。
-（注意：v2.0 里 `project_root` 还没接"当前打开的项目"，所以这个能力暂时会返回 `E_NO_PROJECT`——接上之后本文会更新。）
+A：只有申请了 `fs:project-read` 且用户在启用时勾选才行，且读取范围严格限定在当前打开的项目根目录内（未打开项目时会返回 `E_NO_PROJECT`）。
 
 **Q：插件能互相调用吗？**
 A：不能。`inject` 目前只认宿主服务（`host.qmai.tools` / `host.logger`）。

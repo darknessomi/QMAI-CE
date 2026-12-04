@@ -1,33 +1,28 @@
 # 我的内容插件
 
-一个纯声明式 QMAI 插件：**不含任何要执行的代码**（Tier 1）。宿主读你的清单、读你的内容包、
-自己渲染表单、自己调模型、自己按 `output.targets` 写回 —— 你一行代码都不用写。
+纯声明式（Tier 1）QMAI 插件：**不含任何可执行代码**。宿主读取清单与内容包，自行渲染表单、调用模型并按 `output.targets` 写回结果。
 
-## 里面有什么
+## 目录结构
 
+```text
+plugin.json            # 清单（唯一必需文件）
+content/items.json     # 内容包（灵感素材示例）
 ```
-plugin.json            清单（唯一必需的文件）
-content/items.json     内容包（= 灵感素材，2 条示例）
-```
 
-## 三件事要做
+## 修改要点
 
-1. **改 `plugin.json` 的 `name` / `description`**：这两句是用户在插件中心唯一会看的东西。
-2. **换掉 `content/items.json` 的内容**：`version` 必须是数字 `1`；每条要有非空的
-   `id`（包内唯一）、`title`、`body`，`tags` 可选。单包上限 5MB / 5000 条。
-3. **改提示词**：`contributes.actions[0].prompt` 里 `{{config.style}}` 读的是 `configSchema`
-   的配置值，`{{idea}}` / `{{count}}` 读的是表单字段。引用 `{{project.*}}` / `{{chapter.*}}` /
-   `{{selection}}` 必须在 `permissions` 里声明 `fs:project-read`。
+1. **修改插件信息**：更新 `plugin.json` 中的 `name` 与 `description`。
+2. **替换内容包**：编辑 `content/items.json`。`version` 必须为数字 `1`；每条需提供非空的 `id`（包内唯一）、`title`、`body`，`tags` 可选；单包上限 5MB / 5000 条。
+3. **调整提示词**：`contributes.actions[0].prompt` 中，`{{config.style}}` 读取 `configSchema` 配置值，`{{idea}}` / `{{count}}` 读取表单字段；若引用 `{{project.*}}`、`{{chapter.*}}` 或 `{{selection}}`，必须在 `permissions` 中声明 `fs:project-read`。
 
-## 本地先验一遍
+## 本地校验
 
-```powershell
+```sh
 node <SDK>/validate.mjs .
 ```
 
-它会在装进 QMAI 之前把清单错误、内容包问题、提示词变量问题一次报全。
+该命令会在安装进 QMAI 前一次列出所有清单、内容包与提示词变量错误。
 
-## 装进 QMAI
+## 安装到 QMAI
 
-设置 → 插件 → 「从本地目录安装」，选这个目录。
-纯声明式插件不会启动任何进程，`processState` 恒为 `declarative`。
+打开「插件 → 添加插件 → 本地目录」，选中本目录完成安装，再到「已安装」列表中启用。纯声明式插件不会启动任何进程，`processState` 恒为 `declarative`。
