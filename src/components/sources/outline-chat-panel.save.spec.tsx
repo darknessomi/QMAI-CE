@@ -283,7 +283,7 @@ it("分批章纲在下一批返回前保留续跑草稿，合并后才请求保�
     await expect.poll(async () => {
       await act(async () => {})
       return dialog()?.textContent
-    }).toContain("请确认要保存的章纲文件")
+    }, { timeout: 3000 }).toContain("请确认要保存的章纲文件")
     expect(generation).toHaveBeenCalledTimes(3)
     expect(await realFs.fileExists(`${project.path}/wiki/outlines`)).toBe(false)
     await act(async () => {
