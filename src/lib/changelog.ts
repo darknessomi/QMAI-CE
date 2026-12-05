@@ -79,6 +79,22 @@ const FOUR_POINT_FIVE_ZERO_ZH: string[] = [
   "为会员用户提供更好的使用体验和额度管理能力。",
 ];
 
+const FOUR_POINT_EIGHT_EIGHT_ZH: string[] = [
+  "章节记忆提取会保留有原文依据的写作信息，并停止自动写入实体页。续写使用章纲、人物小传、设定和章节记忆，SAG 还可回查章节正文。",
+  "维护工具支持将历史实体目录归档为 ZIP，校验后移出原目录，需要时可从 ZIP 恢复。",
+  "配置 JEV 后，写作意图识别和联网补搜判断会优先使用决策模型。未配置或服务不可用时，改用原有的大语言模型判断。模型设置和新手引导补充了 SAG2 配置说明。",
+  "只有章纲明确安排的伏笔才会列为本章必写项，并修正旧记忆把地点、组织等归入人物状态的问题。",
+  "移除旧版通用资料导入和实体查重合并工具。",
+  "修复 JEV 检索失败后无法重试的问题。成功完成的检索即使没有命中，也可复用。",
+  "修复 macOS 上 MCP 连接偶尔在请求尚未收齐时断开的问题。",
+];
+
+const FOUR_POINT_EIGHT_EIGHT_CHANGELOG: ChangelogEntry = {
+  version: "4.8.8",
+  date: "2026-12-05",
+  highlights: { en: FOUR_POINT_EIGHT_EIGHT_ZH, zh: FOUR_POINT_EIGHT_EIGHT_ZH },
+};
+
 const FOUR_POINT_EIGHT_SEVEN_ZH: string[] = [
   "修复 Windows 扩展路径导致「导出 Skill」和「复制 Skill 安装提示词」按钮变灰的问题，并修复网络共享路径的处理。",
   "Windows 安装和卸载向导改用 NSIS 默认图片。",
@@ -2356,6 +2372,8 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
    * 才是「当前版本发布说明」的取数口 —— 漏了这里，发布说明会退化成
    * 一行「QMAI x.y.z 发布版本」，scripts/release-notes.spec.mjs 会拦下来。
    */
+  if (version === FOUR_POINT_EIGHT_EIGHT_CHANGELOG.version)
+    return [FOUR_POINT_EIGHT_EIGHT_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_SEVEN_CHANGELOG.version)
     return [FOUR_POINT_EIGHT_SEVEN_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_SIX_CHANGELOG.version)
@@ -2573,6 +2591,7 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
 
 export function allChangelog(): ChangelogEntry[] {
   return [
+    FOUR_POINT_EIGHT_EIGHT_CHANGELOG,
     FOUR_POINT_EIGHT_SEVEN_CHANGELOG,
     FOUR_POINT_EIGHT_SIX_CHANGELOG,
     FOUR_POINT_EIGHT_FIVE_CHANGELOG,

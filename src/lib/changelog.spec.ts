@@ -3,10 +3,15 @@ import { allChangelog, currentVersionChangelog } from "./changelog"
 
 describe("changelog", () => {
   it("shows current releases first and keeps intentionally retained history", () => {
-    const entries = allChangelog()
-    const versions = entries.map((entry) => entry.version)
+    const [latest, ...entries] = allChangelog()
+    const versions = [latest, ...entries].map((entry) => entry.version)
 
-    expect(versions.slice(0, 22)).toEqual(["4.8.7", "4.8.6", "4.8.5", "4.8.4", "4.8.3", "4.8.2", "4.8.1", "4.8.0", "4.7.2", "4.7.1", "4.7.0", "4.6.0", "4.5.0", "4.4.2", "4.4.1", "4.4.0", "4.3.10", "4.3.9", "4.3.8", "4.3.7", "4.3.6", "4.3.5"])
+    expect(versions.slice(0, 23)).toEqual(["4.8.8", "4.8.7", "4.8.6", "4.8.5", "4.8.4", "4.8.3", "4.8.2", "4.8.1", "4.8.0", "4.7.2", "4.7.1", "4.7.0", "4.6.0", "4.5.0", "4.4.2", "4.4.1", "4.4.0", "4.3.10", "4.3.9", "4.3.8", "4.3.7", "4.3.6", "4.3.5"])
+    const [release488] = currentVersionChangelog("4.8.8")
+    expect(release488).toBe(latest)
+    expect(release488.highlights.zh[0]).toContain("章节记忆")
+    expect(release488.highlights.zh[1]).toContain("ZIP")
+    expect(release488.highlights.en).toEqual(release488.highlights.zh)
     const [release487] = currentVersionChangelog("4.8.7")
     expect(release487).toBe(entries[0])
     expect(release487.highlights.zh[0]).toContain("导出 Skill")
