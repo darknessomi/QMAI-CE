@@ -4,7 +4,7 @@ import { yamlEscape } from "./chapter-meta"
  * 拼一份新章节的 frontmatter + 正文（AI 生成正文时的**草稿**落盘口径）。
  *
  * 🔴 `chapter_status` 在这里是**字面量** `draft`，没有布尔开关可翻 —— 这是草稿隔离
- * （`.agents/AGENTS.md` 核心工作流第 2/4 条）的落点：AI 刚生成的正文不得被当成
+ * （`AGENTS.md` 核心工作流第 2/4 条）的落点：AI 刚生成的正文不得被当成
  * 可摄取的终稿。任何「按需转正」的参数都会把这条硬约束押在一个实参上。
  *
  * 刻意**不**用 `buildImportedChapterMarkdown`（`chapter-import.ts`）：它有一个必填参数
