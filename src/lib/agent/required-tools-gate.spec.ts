@@ -9,6 +9,10 @@ import {
 } from "./required-tools-gate"
 
 describe("required-tools-gate", () => {
+  it("简单模式允许任意写作请求直接出稿", () => {
+    expect(resolveRequiredToolsOnce({ novelMode: true, intent: "continue_chapter", mode: "simple" })).toBeUndefined()
+  })
+
   it("does not block when no required tools configured", () => {
     expect(
       shouldBlockFinalWithoutRequiredTools({

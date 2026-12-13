@@ -275,6 +275,15 @@ export function resolveAgentSessionModel(
   novelConfig: NovelConfig,
   workflowMode: AiWorkflowMode,
 ): LlmConfig {
+  if (workflowMode === "simple") {
+    // 已明确选定的写作模型失效时，不得悄悄切回编排模型。
+    const { aiChatModel, providerConfigs } = useWikiStore.getState()
+    if (aiChatModel?.trim()) {
+      const key = resolveUsableModelKey(aiChatModel, baseConfig, providerConfigs)
+      return key ? resolveModelConfig(key, baseConfig, providerConfigs) : toUnusableConfig(baseConfig)
+    }
+    return resolveNovelModel(baseConfig, novelConfig, "writing")
+  }
   if (workflowMode === "fast") {
     return resolveNovelModel(baseConfig, novelConfig, "writing")
   }

@@ -210,7 +210,7 @@ describe("writing parameters", () => {
     expect(() => resolveWritingParameters()).toThrow("聊天框选中的写作模型不可用")
   })
 
-  it.each(["fast", "standard", "strict", "discuss"] as const)("inherits the selected %s mode and keeps body and orchestration models separate", (mode) => {
+  it.each(["fast", "simple", "standard", "strict", "discuss"] as const)("inherits the selected %s mode and resolves its session model", (mode) => {
     useWikiStore.setState({
       aiChatModel: "custom/writer-model",
       aiWorkflowMode: mode,
@@ -222,7 +222,7 @@ describe("writing parameters", () => {
     const resolved = resolveWritingParameters()
     expect(resolved.workflowMode).toBe(mode)
     expect(resolved.chapterWritingLlm.model).toBe("writer-model")
-    expect(resolved.agentLlm.model).toBe(mode === "fast" ? "writer-model" : "workflow-model")
+    expect(resolved.agentLlm.model).toBe(mode === "fast" || mode === "simple" ? "writer-model" : "workflow-model")
     expect(useWikiStore.getState().aiWorkflowMode).toBe(mode)
   })
 

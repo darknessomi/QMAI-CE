@@ -82,6 +82,7 @@ export const SKILL_STAGE_LABELS: Record<SkillStage, string> = {
 
 export const SKILL_MODE_LABELS: Record<SkillMode, string> = {
   fast: "快速",
+  simple: "简单",
   standard: "标准",
   strict: "严格",
   discuss: "共创",

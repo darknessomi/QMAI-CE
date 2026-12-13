@@ -66,6 +66,37 @@ describe("AgentRunner", () => {
     breakpointMocks.clearTaskBreakpoint.mockClear()
   })
 
+  it("简单模式为最终回复保留一轮，工具结果和目标仍在上下文中", async () => {
+    const read: Tool = {
+      name: "read_chapter", description: "读章节", category: "read", parameters: {},
+      execute: vi.fn(async () => "渡船停在南岸。"),
+    }
+    registry.register(read)
+    mockStreamChat.mockImplementationOnce(async (_config, _messages, cb: StreamCallbacks) => {
+      cb.onToolCallDelta?.({ index: 0, id: "read", name: read.name, arguments: "{}" })
+      cb.onDone()
+    }).mockImplementationOnce(async (_config, _messages, cb: StreamCallbacks) => {
+      cb.onToken("南岸起雾了。")
+      cb.onDone()
+    })
+    const callbacks = {
+      onText: vi.fn(), onToolCall: vi.fn(), onToolResult: vi.fn(), onToolError: vi.fn(),
+      onDone: vi.fn(), onError: vi.fn(),
+    }
+    const result = await runner.run({
+      maxRounds: 2, autonomousWriting: true, tools: [read], systemPrompt: "", llmConfig: mockLlmConfig,
+      taskGoal: "续写渡口故事",
+    }, registry, [systemMsg, userMsg], callbacks)
+    expect(mockStreamChat.mock.calls[0][4].tools).toHaveLength(1)
+    expect(mockStreamChat.mock.calls[1][4]?.tools).toBeUndefined()
+    const final = JSON.stringify(mockStreamChat.mock.calls[1][1])
+    expect(final).toContain("续写渡口故事")
+    expect(final).toContain("渡船停在南岸")
+    expect(final).toContain("不再调用工具")
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(result.finalText).toBe("南岸起雾了。")
+  })
+
   it("returns final text when LLM responds without tool calls", async () => {
     mockStreamChat.mockImplementation(async (_config: unknown, _msgs: unknown[], cb: StreamCallbacks) => {
       cb.onRequestTrace?.({

@@ -34,6 +34,7 @@ import {
 } from "@/lib/reference/providers"
 import { isSupportedReference, type ReferenceToken } from "@/lib/reference/types"
 import { collectReferencedStylePresetIds, STYLE_SKILL_SUBTYPE } from "@/lib/reference/style-reference"
+import { prepareSimpleWriting, simpleWritingPrompt } from "@/lib/agent/simple-writing"
 import { runAiChatSession } from "@/lib/agent/ai-chat-session"
 import {
   RequiredToolFallbackError,
@@ -203,6 +204,12 @@ const aiWorkflowModeOptions: Array<{
     routeDescription: "快速模式像普通对话一样直接出结果，可读取上下文，但不自动启用 Skill、不走多任务写作循环、不分析剧情走向。",
   },
   {
+    mode: "simple",
+    label: "简单",
+    description: "自主写作",
+    routeDescription: "写作模型独立判断需求，自主选择查资料、拟任务书或直接出稿，也可以答疑和讨论。",
+  },
+  {
     mode: "standard",
     label: "标准",
     description: "轻量直出",
@@ -279,7 +286,7 @@ function appendWebSearchTrace(trace: ContextTrace, event: AgentToolEvent): Conte
 }
 
 function getWorkflowModeOption(mode: AiWorkflowMode) {
-  return aiWorkflowModeOptions.find((option) => option.mode === mode) ?? aiWorkflowModeOptions[1]
+  return aiWorkflowModeOptions.find((option) => option.mode === mode) ?? aiWorkflowModeOptions.find((option) => option.mode === "standard")!
 }
 
 function buildWorkflowRouteActivityContent(
@@ -287,6 +294,7 @@ function buildWorkflowRouteActivityContent(
   route: TaskRouteResult | null,
 ): string {
   const option = getWorkflowModeOption(mode)
+  if (mode === "simple") return option.routeDescription
   return [
     `当前模式：${option.label}模式（${option.description}）。`,
     `执行路线：${option.routeDescription}`,
@@ -339,6 +347,10 @@ export function buildChatAgentSystemPrompt(options: {
    */
   toolsEnabled?: boolean
 }): string {
+  if (options.aiWorkflowMode === "simple") {
+    // 工具清单在发送时由 prepareSimpleWriting 按实际注册表生成。
+    return simpleWritingPrompt(options.toolsEnabled === false ? [] : undefined, resolveChapterLengthSpec().targetChars)
+  }
   const toolsEnabled = options.toolsEnabled !== false
   const lines = toolsEnabled
     ? [
@@ -1017,7 +1029,7 @@ export function ChatPanel() {
     const updatePosition = () => {
       const rect = workflowModeTriggerRef.current?.getBoundingClientRect()
       if (!rect) return
-      setWorkflowModeDropdownStyle({ ...getUiTestAiMenuStyle(rect, 320, true), maxHeight: "none" })
+      setWorkflowModeDropdownStyle({ ...getUiTestAiMenuStyle(rect, 320, true), overflowY: "auto" })
       return
     }
     const raf = requestAnimationFrame(updatePosition)
@@ -1146,14 +1158,13 @@ export function ChatPanel() {
       : sessionWritingStyleId),
     [sessionWritingStyleId],
   )
+  const currentAgent = useAgentConfig(agentSystemPrompt, getSelectedSkillsPrompt, getWritingStyleIdOverride)
   const {
     config: agentConfig,
-    registry: agentRegistry,
-    supportsTools: agentSupportsTools,
     skillConfigLoaded: agentSkillConfigLoaded,
     skillConfig: agentSkillConfig,
     writingSkills: agentUserWritingSkills,
-  } = useAgentConfig(agentSystemPrompt, getSelectedSkillsPrompt, getWritingStyleIdOverride)
+  } = currentAgent
   const deferredReferenceText = useDeferredValue(referenceText)
   const liveContextUsage = useMemo(() => {
     const historyMessages = selectContextHistoryMessages(
@@ -1451,6 +1462,12 @@ export function ChatPanel() {
       const tokens = referenceTokens.filter(isSupportedReference)
       const userVisibleText = (displayText ?? plainText).trim()
       const sessionWorkflowMode = sendOptions?.workflowMode ?? aiWorkflowMode
+      const simple = sessionWorkflowMode === "simple"
+      // 共创转正文、旧消息重试时，界面模式可能仍是共创或已切换到别的模式。
+      const { config: agentConfig, registry: agentRegistry, supportsTools: agentSupportsTools } =
+        sessionWorkflowMode !== aiWorkflowMode && (simple || aiWorkflowMode === "simple")
+          ? currentAgent.forMode(sessionWorkflowMode)
+          : currentAgent
       setDeAiSkillWarningMessage("")
       // 新一轮对话清空上一轮的章节保存提示，避免「已保存为第X章」残留在新消息下方
       setChapterSaveStatus("")
@@ -1461,6 +1478,10 @@ export function ChatPanel() {
       }
       if (!project) {
         setDeAiSkillWarningMessage("请先打开一个项目")
+        return
+      }
+      if (simple && agentConfig && !agentConfig.llmConfig.model.trim() && agentConfig.llmConfig.provider !== "antigravity-cli") {
+        setDeAiSkillWarningMessage("聊天框选中的写作模型不可用，请重新选择模型。")
         return
       }
       if (!agentSkillConfigLoaded || !agentConfig) {
@@ -1594,10 +1615,10 @@ export function ChatPanel() {
       let taskDirective = ""
       let goldenDirective = ""
       let prePluginResult: PrePluginChainResult | null = null
-      const shouldRunNovelPrePluginChain = novelMode && sessionWorkflowMode !== "fast"
+      const shouldRunNovelPrePluginChain = novelMode && !simple && sessionWorkflowMode !== "fast"
       const explicitSkills = collectExplicitSkills(
         availableAgentSkills,
-        plainText,
+        simple ? "" : plainText,
         tokens
           .filter((token) => Boolean(token.skillId) || token.category === "skill")
           .map((token) => ({ skillId: token.skillId, title: token.title })),
@@ -1707,7 +1728,27 @@ export function ChatPanel() {
       // 用户气泡已经进列表。意图分类是网络调用，必须放在这次刷新之后，
       // 否则发送后要等分类接口返回，对话页才会出现这句话。
       // 共创里用户已经点了「写这一章」：这是产品动作，直接钉成续写。
-      const taskRoute = novelMode
+      let simpleSession: Awaited<ReturnType<typeof prepareSimpleWriting>> | undefined
+      if (simple) {
+        try {
+          simpleSession = await prepareSimpleWriting({
+            config: agentConfig, projectPath: pp, task: plainText, signal: controller.signal,
+            selectedFile, lastGeneratedChapterNumber,
+            writingStyleIdOverride: referencedStylePresetIds[0] ?? sessionWritingStyleId,
+            onRetrievalWarning: (warning) => toast.info(warning),
+          })
+          if (!simpleSession.tools.length) toast.info("本轮工具不可用，写作模型将依据已有资料直接作答。")
+        } catch (error) {
+          if (controller.signal.aborted) return
+          const failure = error instanceof Error ? error : new Error(String(error))
+          markError(failure)
+          useChatStore.getState().failConversationRun(capturedConvId, failure.message, runId)
+          showRunErrorToast(failure)
+          finishAgentSession()
+          return
+        }
+      }
+      const taskRoute = novelMode && !simple
         ? await routeTask(plainText, sendOptions?.chapterDiscussPhase === "generation"
           ? { classification: { intent: "continue_chapter", confidence: 1 }, signal: controller.signal }
           : { llmConfig: agentConfig.llmConfig, signal: controller.signal, history: activeConvMessages })
@@ -1743,7 +1784,7 @@ export function ChatPanel() {
           }
         : taskRoute
 
-      const sessionAgentSystemPrompt = buildChatAgentSystemPrompt({
+      const sessionAgentSystemPrompt = simpleSession?.systemPrompt ?? buildChatAgentSystemPrompt({
         novelMode,
         mode,
         chatEditModeEnabled,
@@ -1859,7 +1900,7 @@ export function ChatPanel() {
       const sessionSkillsPrompt = buildSelectedSkillsPrompt(sessionSelectedSkills)
       selectedSkillsPromptRef.current = sessionSkillsPrompt
 
-      if (novelMode) {
+      if (novelMode && !simple) {
         const now = Date.now()
         const routeEvent = createAgentActivityEvent({
           id: `chat_route:${assistantMessage.id}:${now}`,
@@ -1959,7 +2000,9 @@ export function ChatPanel() {
       const {
         skill: effectiveDeAiSkill,
         warning: deAiSkillWarning,
-      } = await loadEffectiveDeAiSkillSafely(project.path, activeConv?.selectedDeAiSkillId)
+      } = simple && !activeConv?.selectedDeAiSkillId && !activeConv?.deAiMode
+        ? { skill: null, warning: "" }
+        : await loadEffectiveDeAiSkillSafely(project.path, activeConv?.selectedDeAiSkillId)
       if (deAiSkillWarning) {
         setDeAiSkillWarningMessage(deAiSkillWarning)
       }
@@ -1972,6 +2015,8 @@ export function ChatPanel() {
         || prePluginResult?.dynamicSystemRulesPrompt !== undefined
       const baseSystemPrompt = [
         prePluginSystemPrompt || sessionAgentSystemPrompt,
+        simple ? sessionSkillsPrompt : "",
+        simple && planBlueprint ? `## 用户已选定的写作方向\n${planBlueprint}` : "",
         qmQuaiSystemPrompt ? `## QM-QUAI 技能\n${qmQuaiSystemPrompt}` : "",
         prePluginSystemPrompt ? "" : novelContextPrompt,
       ].filter(Boolean).join("\n")
@@ -1982,7 +2027,7 @@ export function ChatPanel() {
             "",
             "## 当前会话去AI味技能",
             buildDeAiSkillSystemPrompt(effectiveDeAiSkill.content),
-            (!prePluginSystemPrompt && sessionSelectedSkills.length > 0
+            (!simple && !prePluginSystemPrompt && sessionSelectedSkills.length > 0
               ? `## 当前会话写作技能\n${sessionSkillsPrompt}`
               : ""),
           ].filter(Boolean).join("\n")
@@ -2036,7 +2081,7 @@ export function ChatPanel() {
       const userContent = contextHubPromptParts
         ? withContextHubTaskContent(baseUserContent, contextHubPromptParts.taskContext)
         : baseUserContent
-      const readChapterToolAvailable = !isQuickGeneralChat && (
+      const readChapterToolAvailable = simpleSession ? simpleSession.registry.has("read_chapter") : !isQuickGeneralChat && (
         !prePluginResult?.enabledToolNames
         || prePluginResult.enabledToolNames.includes("read_chapter")
       )
@@ -2059,8 +2104,8 @@ export function ChatPanel() {
       const historyBudget = Math.max(0, Math.min(Math.floor(windowTokens * 0.05), Math.floor(windowTokens * 0.75) - fixedTokens))
       const historyMessages = selectContextHistoryMessages(foldedHistory, contextHubResult?.sessionSummary, historyBudget)
       const agentMessages: AgentMessage[] = [...prefixMessages, ...historyMessages, currentRequest]
-      const sessionRegistry = new ToolRegistry()
-      agentRegistry.list().forEach((tool) => sessionRegistry.register(tool))
+      const sessionRegistry = simpleSession?.registry ?? new ToolRegistry()
+      if (!simple) agentRegistry.list().forEach((tool) => sessionRegistry.register(tool))
       if (contextHubResult) {
         registerAllBuiltInTools(sessionRegistry, {
           wikiPath: `${pp}/wiki`,
@@ -2080,7 +2125,7 @@ export function ChatPanel() {
           ],
         })
       }
-      const workflowTool = agentRegistry.get("run_chapter_workflow")
+      const workflowTool = simple ? undefined : agentRegistry.get("run_chapter_workflow")
       if (workflowTool) {
         sessionRegistry.register({
           ...workflowTool,
@@ -2110,7 +2155,7 @@ export function ChatPanel() {
         })
         // 共创讨论轮禁用正文生成与写入类工具，避免模型在方向推演时生成正文。
         const chapterDiscussActive = sessionWorkflowMode === "discuss"
-        const sessionTools = (chapterDiscussActive
+        const sessionTools = simpleSession?.tools ?? (chapterDiscussActive
           ? agentConfig.tools.filter(
               (tool) => tool.name !== "run_chapter_workflow" && tool.category !== "write",
             )
@@ -2143,6 +2188,7 @@ export function ChatPanel() {
           agentConfig: {
             ...agentConfig,
             tools: sessionTools,
+            autonomousWriting: simpleSession?.autonomousWriting,
             systemPrompt: systemPromptForConfig,
             projectPath,
             // 不传 taskGoal：它写的是"初始任务目标"，由 runner 取会话首条 user 消息，
@@ -2464,7 +2510,7 @@ export function ChatPanel() {
             }),
           )
         }
-        if (!hasAgentError) {
+        if (!simple && !hasAgentError) {
           enqueueUserMemoryLearning({
             message: plainText,
             llmConfig: agentConfig.llmConfig,
@@ -2524,12 +2570,10 @@ export function ChatPanel() {
       }
     },
     [
-      agentConfig,
-      agentRegistry,
+      currentAgent,
+      sessionWritingStyleId,
       agentSkillConfig,
       agentSkillConfigLoaded,
-      agentSupportsTools,
-      agentSystemPrompt,
       agentUserWritingSkills,
       aiWorkflowMode,
       availableAgentSkills,
@@ -3005,7 +3049,7 @@ export function ChatPanel() {
                         {workflowModeDropdownOpen && workflowModeDropdownStyle && createPortal(
                           <>
                             <div className="fixed inset-0" style={{ zIndex: 9998 }} onClick={() => setWorkflowModeDropdownOpen(false)} />
-                            <div ref={workflowModeDropdownRef} data-ui-ai-menu="mode" role="listbox" className="fixed rounded-md border bg-popover p-1 shadow-md" style={{ ...workflowModeDropdownStyle, maxHeight: "none", overflow: "visible", zIndex: 9999 }}>
+                            <div ref={workflowModeDropdownRef} data-ui-ai-menu="mode" role="listbox" className="fixed rounded-md border bg-popover p-1 shadow-md" style={{ ...workflowModeDropdownStyle, zIndex: 9999 }}>
                               {aiWorkflowModeOptions.map(({ mode, label, description, routeDescription }) => (
                                 <button key={mode} type="button" role="option" aria-selected={aiWorkflowMode === mode} className="flex w-full items-start gap-2 rounded-sm px-3 py-2 text-left hover:bg-accent" onClick={() => { selectWorkflowMode(mode); setWorkflowModeDropdownOpen(false) }}>
                                   <Check className={`mt-0.5 h-4 w-4 shrink-0 ${aiWorkflowMode === mode ? "opacity-100" : "opacity-0"}`} />

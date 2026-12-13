@@ -68,10 +68,15 @@ export interface ToolFactoryOptions {
 }
 
 export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFactoryOptions): void {
+  const simple = options.aiWorkflowMode === "simple"
   const chaptersDir = `${options.wikiPath}/chapters`
   const memoryDir = `${options.wikiPath}/memory`
   const outlinesDir = `${options.wikiPath}/outlines`
   const disabledTools = new Set(options.disabledTools ?? [])
+  if (simple) {
+    // 对模型隐藏还不够，执行注册表也不得保留接力或写入入口。
+    for (const name of ["run_chapter_workflow", "write_chapter", "write_outline_node", "write_memory"]) disabledTools.add(name)
+  }
   const enabledToolNames = options.enabledToolNames ? new Set(options.enabledToolNames) : null
   const shouldRegister = (name: string) =>
     !disabledTools.has(name) && (!enabledToolNames || enabledToolNames.has(name))
@@ -79,14 +84,15 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
   if (shouldRegister("read_chapter")) registry.register(createReadChapterTool(chaptersDir, options.readTextFile))
   if (shouldRegister("read_outline")) registry.register(createReadOutlineTool(outlinesDir, options.readTextFile))
   if (shouldRegister("read_memory")) registry.register(createReadMemoryTool(memoryDir, options.readTextFile))
-  if (shouldRegister("read_chat_history")) registry.register(createReadChatHistoryTool(options.getChatConversations()))
-  if (shouldRegister("read_outline_history")) registry.register(createReadOutlineHistoryTool(options.getOutlineConversations()))
+  if (shouldRegister("read_chat_history")) registry.register(createReadChatHistoryTool(options.getChatConversations(), simple))
+  if (shouldRegister("read_outline_history")) registry.register(createReadOutlineHistoryTool(options.getOutlineConversations(), simple ? options.projectPath : undefined))
   if (shouldRegister("search_chapters")) registry.register(createSearchChaptersTool(chaptersDir, options.readTextFile))
   if (shouldRegister("list_chapters")) registry.register(createListChaptersTool(chaptersDir))
   if (shouldRegister("list_outlines")) {
     registry.register(
       createListOutlinesTool(outlinesDir, {
         readTextFile: options.readTextFile,
+        autonomous: simple,
         getDefaultChapterNumber: () => options.virtualToolContext?.taskRoute?.chapterNumber,
       }),
     )
@@ -102,7 +108,7 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
   }
   if (shouldRegister("write_outline_node")) registry.register(createWriteOutlineNodeTool(outlinesDir))
   if (shouldRegister("write_memory")) registry.register(createWriteMemoryTool(memoryDir))
-  if (shouldRegister("apply_skill")) registry.register(createApplySkillTool(options.getSkillConfig, options.getUserSkills))
+  if (shouldRegister("apply_skill")) registry.register(createApplySkillTool(options.getSkillConfig, options.getUserSkills, simple))
   if (shouldRegister("web_search")) registry.register(createWebSearchTool(options.getSearchApiConfig))
   if (shouldRegister("read_web_page")) registry.register(createReadWebPageTool())
   if (shouldRegister("summarize_search_results")) registry.register(createSummarizeSearchResultsTool())
@@ -124,7 +130,8 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
     }))
   }
 
-  if (options.virtualToolContext) {
+  // 简单模式的意图由写作模型自行判断，上下文工具由 prepareSimpleWriting 按本轮绑定。
+  if (!simple && options.virtualToolContext) {
     const vtc = options.virtualToolContext
     if (shouldRegister("route_task")) registry.register(createRouteTaskTool(vtc.userMessage))
     if (vtc.taskRoute && shouldRegister("load_context")) {

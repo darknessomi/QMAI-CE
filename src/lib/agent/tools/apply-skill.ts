@@ -1,5 +1,5 @@
 import type { Tool } from "../types"
-import { getAllDeAiSkills } from "@/lib/novel/de-ai-skill-library"
+import { getAllDeAiSkills, resolveAvailableDeAiSkills } from "@/lib/novel/de-ai-skill-library"
 import type { DeAiSkillConfig } from "@/lib/novel/de-ai-skill-library"
 import type { UserSkill } from "@/lib/novel/skill-library"
 import { resolveSkillReference } from "@/lib/novel/skill-route-registry"
@@ -7,13 +7,15 @@ import { resolveSkillReference } from "@/lib/novel/skill-route-registry"
 export function createApplySkillTool(
   getConfig: () => DeAiSkillConfig | null,
   getUserSkills?: () => UserSkill[] | null,
+  enabledOnly = false,
 ): Tool {
+  const getSkills = (config: DeAiSkillConfig) => enabledOnly ? resolveAvailableDeAiSkills(config) : getAllDeAiSkills(config)
   const getAvailableSkills = () => {
     const config = getConfig()
     let deAiSkills: ReturnType<typeof getAllDeAiSkills> = []
     if (config) {
       try {
-        deAiSkills = getAllDeAiSkills(config)
+        deAiSkills = getSkills(config)
       } catch {
         // 某些宿主只加载通用 Skill，不提供去 AI 味技能库；工具仍可正常列出通用 Skill。
       }
@@ -48,7 +50,7 @@ export function createApplySkillTool(
       if (!config && userSkills.length === 0) return "错误：技能库配置未加载"
 
       const skill = config
-        ? resolveSkillReference(getAllDeAiSkills(config), { id, name })
+        ? resolveSkillReference(getSkills(config), { id, name })
         : undefined
       if (!skill) return `错误：未找到 Skill「${name || id}」`
       return `Skill「${skill.name}」的写作模板:\n\n${skill.content}`

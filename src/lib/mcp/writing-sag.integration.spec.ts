@@ -88,6 +88,110 @@ async function writeViaMcp() {
 }
 
 describe("MCP 写作实际组包与模型输入", () => {
+  it("简单模式由同一个写作模型按需加载和裁剪资料，直接交稿", async () => {
+    setupModel(true)
+    const { providerConfigs, novelConfig } = useWikiStore.getState()
+    useWikiStore.setState({
+      aiWorkflowMode: "simple", novelConfig: { ...novelConfig, defaultLlmModel: "custom/planner" },
+      providerConfigs: {
+        custom: { ...providerConfigs.custom, savedModels: [
+          ...providerConfigs.custom.savedModels!, { id: "planner", model: "planner", name: "Planner", createdAt: 2 },
+        ] },
+      },
+    })
+    vi.mocked(classifyTaskIntent).mockClear()
+    const draft = "# 第5章 码头\n渡船靠岸了。"
+    const run = vi.spyOn(AgentRunner.prototype, "run")
+    vi.mocked(streamChat)
+      .mockImplementationOnce(async (_config, _messages, cb) => {
+        cb.onToolCallDelta?.({ index: 0, id: "load", name: "load_context", arguments: "{}" })
+        cb.onDone()
+      })
+      .mockImplementationOnce(async (_config, _messages, cb) => {
+        cb.onToolCallDelta?.({ index: 0, id: "trim", name: "trim_context", arguments: '{"tokenBudget":3000}' })
+        cb.onDone()
+      })
+      .mockImplementationOnce(async (_config, _messages, cb) => {
+        cb.onToken(draft)
+        cb.onDone()
+      })
+    await writeViaMcp()
+    expect(run).toHaveBeenCalledOnce()
+    expect(classifyTaskIntent).not.toHaveBeenCalled()
+    const [config, registry] = run.mock.calls[0]!
+    expect(config.requiredToolsOnce).toBeUndefined()
+    expect(config.tools).toEqual(registry.list())
+    for (const name of ["run_chapter_workflow", "write_chapter", "write_memory", "write_outline_node", "route_task"]) {
+      expect(registry.has(name)).toBe(false)
+      expect(config.systemPrompt).not.toContain(name)
+    }
+    for (const tool of config.tools) expect(config.systemPrompt).toContain(tool.name)
+    expect(config.systemPrompt).toContain("任务书")
+    const calls = vi.mocked(streamChat).mock.calls
+    expect(calls.map(([model]) => model.model)).toEqual(["writer", "writer", "writer"])
+    expect(JSON.stringify(calls[0][1])).not.toContain(quote)
+    expect(JSON.stringify(calls[1][1])).toContain(quote)
+    expect(JSON.stringify(calls[2][1].at(-1))).toContain(quote)
+    expect(searchCalls()).toHaveLength(1)
+    const history = await loadChatHistory(book.path)
+    expect(history.messages.at(-1)?.content).toBe(draft)
+  })
+
+  it("简单模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {
+    setupModel(true)
+    vi.mocked(classifyTaskIntent).mockClear()
+    vi.mocked(streamChat).mockImplementationOnce(async (_, _messages, cb) => {
+      cb.onToken("可以让主角先试探对方。")
+      cb.onDone()
+    })
+    await runWritingConversation({ projectPath: book.path, message: "讨论一下主角如何应对？", workflowMode: "simple" })
+    expect(vi.mocked(streamChat)).toHaveBeenCalledOnce()
+    expect(classifyTaskIntent).not.toHaveBeenCalled()
+    expect(searchCalls()).toHaveLength(0)
+    expect((await loadChatHistory(book.path)).messages.at(-1)?.content).toBe("可以让主角先试探对方。")
+  })
+
+  it("简单模式在工具不可用时由写作模型按现有资料直接作答", async () => {
+    setupModel(false)
+    useWikiStore.setState({ aiWorkflowMode: "simple" })
+    vi.mocked(classifyTaskIntent).mockClear()
+    const run = vi.spyOn(AgentRunner.prototype, "run")
+    await writeViaMcp()
+    const [config, registry] = run.mock.calls[0]!
+    expect(config.systemPrompt).toContain("本轮工具不可用")
+    expect(config.systemPrompt).toContain(quote)
+    expect(config.systemPrompt).not.toContain("run_chapter_workflow")
+    expect(registry.list()).toEqual([])
+    expect(classifyTaskIntent).not.toHaveBeenCalled()
+    expect(vi.mocked(streamChat).mock.calls.map(([model]) => model.model)).toEqual(["o1"])
+  })
+
+  it("简单模式可选工具与本轮权限一致，无法读取禁读章节或更改项目", async () => {
+    setupModel(true)
+    useWikiStore.setState({ aiWorkflowMode: "simple" })
+    await writeFileRaw(chapter, sourceText(quote).replace("chapter_number:", "ai_exclude: true\nchapter_number:"))
+    await writeFileRaw(book.path + "/.qmai/outline-chats.json", JSON.stringify({
+      conversations: [{ id: "directions", title: "剧情走向", messages: [{ role: "user", content: "船长失踪" }] }],
+    }))
+    const run = vi.spyOn(AgentRunner.prototype, "run")
+    await writeViaMcp()
+    const [config, registry] = run.mock.calls[0]!
+    for (const name of [
+      "read_chapter", "read_outline", "read_memory", "read_chat_history", "read_outline_history",
+      "list_chapters", "list_outlines", "list_memories", "search_chapters", "apply_skill",
+      "load_context", "trim_context", "read_writing_style", "web_search", "read_web_page", "summarize_search_results",
+    ]) {
+      expect(registry.has(name), name).toBe(true)
+      expect(config.systemPrompt).toContain(name)
+    }
+    expect(registry.listByCategory("write")).toEqual([])
+    expect(await registry.get("read_chapter")!.execute({ path: chapter })).not.toContain(quote)
+    expect(await registry.get("search_chapters")!.execute({ keyword: "渡船" })).not.toContain(quote)
+    expect(await registry.get("trim_context")!.execute({ tokenBudget: 1000 })).toContain("还没有加载")
+    expect(await registry.get("read_outline_history")!.execute({})).toContain("剧情走向")
+    expect(await registry.get("read_outline_history")!.execute({ conversationId: "directions" })).toContain("船长失踪")
+  })
+
   it("无工具模型直接收到带路径、行号的前章引用", async () => {
     setupModel(false)
     const classifier = await vi.importActual<typeof import("@/lib/novel/task-intent-classifier")>("@/lib/novel/task-intent-classifier")

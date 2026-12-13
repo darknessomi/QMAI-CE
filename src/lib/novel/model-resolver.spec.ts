@@ -42,9 +42,12 @@ describe("resolveAgentSessionModel", () => {
     })
 
     const novelConfig = useWikiStore.getState().novelConfig
+    expect(resolveAgentSessionModel(baseConfig, novelConfig, "simple").model).toBe("writer-model")
     expect(resolveAgentSessionModel(baseConfig, novelConfig, "fast").model).toBe("writer-model")
     expect(resolveAgentSessionModel(baseConfig, novelConfig, "standard").model).toBe("workflow-model")
     expect(resolveAgentSessionModel(baseConfig, novelConfig, "strict").model).toBe("workflow-model")
+    useWikiStore.setState({ aiChatModel: "custom/removed" })
+    expect(resolveAgentSessionModel(baseConfig, novelConfig, "simple").model).toBe("")
   })
 })
 

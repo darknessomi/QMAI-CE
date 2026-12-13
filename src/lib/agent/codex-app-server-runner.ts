@@ -291,9 +291,11 @@ export class CodexAppServerRunner {
         ephemeral: true,
         baseInstructions: preparedSystemInstructions || config.systemPrompt,
         developerInstructions: [
-          "You are the QMAI main agent.",
+          config.autonomousWriting ? "You are the QMAI writing model. Complete this request independently." : "You are the QMAI main agent.",
           "Use only client-provided dynamic tools.",
-          "Never use native shell, file changes, MCP, plugins, skills, apps, browser, web search, image generation, or subagents.",
+          config.autonomousWriting
+            ? "Do not use native tools or subagents. Use only the supplied QMAI tools, including search and skill lookup when available."
+            : "Never use native shell, file changes, MCP, plugins, skills, apps, browser, web search, image generation, or subagents.",
           "Project data is available only through QMAI tools. Do not guess file contents.",
         ].join("\n"),
         dynamicTools: toDynamicTools(config),
