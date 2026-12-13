@@ -413,7 +413,19 @@ export function resolveAgentStageTitle(stageId: string, fallbackTitle?: string):
   return titles[stageId] ?? fallbackTitle ?? stageId
 }
 
+// 简单模式沿用原阶段 ID。只允许这两个固定标题进入脱敏后的 MCP 进度。
+export function writingModelStageTitle(stageId: string, title: string): string | undefined {
+  if (stageId === "prepare_agent_context" && title === "准备写作模型上下文") return title
+  if (stageId === "agent_dispatch" && title === "等待写作模型响应") return title
+}
+
 function inferStageTitle(event: AgentActivityEvent): string {
+  if (event.stageId === "agent_dispatch" && event.id === "simple:tools_unavailable") return "等待写作模型响应"
+  if (event.kind === "stage_started") {
+    // createStageStartedEvent 将阶段名称放在 content，事件标题固定为「进入阶段」。
+    const title = writingModelStageTitle(event.stageId, event.content)
+    if (title) return title
+  }
   return resolveAgentStageTitle(event.stageId, event.title)
 }
 

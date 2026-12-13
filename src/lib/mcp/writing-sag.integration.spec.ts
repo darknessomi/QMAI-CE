@@ -135,6 +135,10 @@ describe("MCP 写作实际组包与模型输入", () => {
     expect(searchCalls()).toHaveLength(1)
     const history = await loadChatHistory(book.path)
     expect(history.messages.at(-1)?.content).toBe(draft)
+    expect(history.messages.at(-1)?.agentStages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "prepare_agent_context", title: "准备写作模型上下文" }),
+      expect.objectContaining({ id: "agent_dispatch", title: "等待写作模型响应" }),
+    ]))
   })
 
   it("简单模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {

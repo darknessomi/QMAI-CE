@@ -1,6 +1,6 @@
 import { readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { applyAgentActivityEvent, resolveAgentStageTitle, settleRunningAgentStages } from "@/lib/agent/activity-trace"
+import { applyAgentActivityEvent, resolveAgentStageTitle, settleRunningAgentStages, writingModelStageTitle } from "@/lib/agent/activity-trace"
 import { applyAgentToolActivityEvent, applyAgentToolEvent, settleRunningAgentToolCalls } from "@/lib/agent/tool-events"
 import type { AgentActivityEvent, AgentRunRecord, AgentStageTrace, AgentToolEvent } from "@/lib/agent/types"
 
@@ -67,7 +67,9 @@ export function writingProgressPath(projectPath: string, runId: string): string 
 
 function stageView(stage: AgentStageTrace): ProgressStage {
   return {
-    id: stage.id, title: stage.id === "preparing" ? "准备写作上下文" : resolveAgentStageTitle(stage.id, "执行阶段"),
+    id: stage.id,
+    title: stage.id === "preparing" ? "准备写作上下文"
+      : writingModelStageTitle(stage.id, stage.title) ?? resolveAgentStageTitle(stage.id, "执行阶段"),
     status: stage.status, startedAt: stage.startedAt, finishedAt: stage.finishedAt,
   }
 }
@@ -148,7 +150,7 @@ export function createWritingProgressStore(io: WritingProgressIo = { read: readF
         if (state.status !== "running") return
         stages = applyAgentActivityEvent(stages, {
           ...event, id: eventId(event.id), stageId: identifier(event.stageId),
-          title: "执行阶段", content: "", sourceRefs: undefined,
+          title: "执行阶段", content: writingModelStageTitle(event.stageId, event.content) ?? "", sourceRefs: undefined,
         })
         publish()
       },
