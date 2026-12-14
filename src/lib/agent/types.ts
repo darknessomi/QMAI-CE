@@ -53,6 +53,8 @@ export interface Tool {
    */
   inputSchema?: Record<string, unknown>
   execute(params: Record<string, unknown>, signal?: AbortSignal, context?: ToolExecutionContext): Promise<string>
+  /** 仅在读取成功后为模型整理证据，工具记录和引用保留原文。 */
+  formatReadResult?: (params: Record<string, unknown>, result: string) => string
   generatePreview?: (params: Record<string, unknown>, signal?: AbortSignal, context?: ToolExecutionContext) => Promise<string>
 }
 
@@ -71,6 +73,8 @@ export interface ToolCallDelta {
 
 export interface AgentConfig {
   maxRounds: number
+  /** 自主模式独立完成任务，标准工具循环预留最后一轮直接作答。 */
+  autonomousWriting?: boolean
   tools: Tool[]
   systemPrompt: string
   llmConfig: LlmConfig
@@ -108,6 +112,8 @@ export interface RequiredToolRunDiagnostics {
 }
 
 export interface AgentToolEvent {
+  /** 自主正文请求在本次工具事件之后的显示阶段。 */
+  autonomousPhase?: "tools" | "draft"
   type: "call_started" | "result" | "error" | "approval_required" | "cancelled"
   callId: string
   parentCallId?: string

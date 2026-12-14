@@ -638,7 +638,7 @@ const outputProtocolContent = `# 正文输出协议
 
 ## 适用范围
 
-本协议在所有写作模式下生效（快速/标准/严格），在所有章节写作场景下生效（新写/续写/改写/润色）。
+本协议在所有写作模式下生效（自主/标准/严格），在所有章节写作场景下生效（新写/续写/改写/润色）。
 
 ## 强制要求
 
@@ -1780,7 +1780,7 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     description: "降低正文里的解释腔、总结腔、模板句、同义反复和无效热闹。",
     kind: ["style", "rewrite"],
     stages: ["rewrite", "output"],
-    modes: ["fast", "standard", "strict"],
+    modes: ["autonomous", "standard", "strict"],
     content: ["输出前进行基础去AI味：","1. 删除“这说明、这意味着、由此可见”等替读者总结的句子","2. 减少段尾升华、机械排比和模板化转折","3. 对话不要替作者解释设定或心理","4. 压缩同义反复和无效热闹，空修饰落到具体动作，细节过不了三问就删","5. 保留原剧情、人设、视角和信息密度；不编新进展","6. 最终只输出正文，不说明已去AI味"].join("\n"),
     source: "built-in",
   }),
@@ -1810,7 +1810,7 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     description: "确保最终输出只包含纯净的章节正文，严格排除分析、Skill说明、元信息等过程内容。",
     kind: ["output"],
     stages: ["output"],
-    modes: ["fast", "standard", "strict"],
+    modes: ["autonomous", "standard", "strict"],
     content: outputProtocolContent,
     source: "built-in",
     priority: 10,

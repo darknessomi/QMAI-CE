@@ -21,6 +21,7 @@ const READ_TOOLS = new Set([
   "read_memory",
   "read_chat_history",
   "read_outline_history",
+  "read_writing_style",
   "search_chapters",
   "list_chapters",
   "list_outlines",
@@ -61,6 +62,8 @@ function formatWordCount(content?: unknown): string {
 
 export function getToolCallDescription(name: string, params: Record<string, unknown>): string {
   switch (name) {
+    case "read_writing_style":
+      return "查询文风预设"
     case "read_chapter": {
       const target = params.name || params.path
       return `读取章节《${target}》`
@@ -73,10 +76,10 @@ export function getToolCallDescription(name: string, params: Record<string, unkn
       return `读取记忆「${params.name}」`
     case "read_chat_history": {
       const target = params.conversationId || params.conversationTitle
-      return `读取会话历史「${target}」`
+      return target ? `读取会话历史「${target}」` : "列出写作会话"
     }
     case "read_outline_history":
-      return `读取大纲会话「${params.conversationId}」`
+      return params.conversationId ? `读取大纲会话「${params.conversationId}」` : "列出大纲会话"
     case "search_chapters":
       return `搜索章节关键词「${params.keyword}」`
     case "web_search": {

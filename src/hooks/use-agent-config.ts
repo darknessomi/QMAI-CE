@@ -10,6 +10,7 @@ import { runDeepChapterGeneration } from "@/lib/novel/deep-chapter-generation"
 import { normalizePath } from "@/lib/path-utils"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { buildAgentConfig, isFunctionCallingEnabled, modelSupportsTools } from "@/lib/agent/config"
+import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { AgentConfig } from "@/lib/agent/types"
 import {
   getPluginToolDescriptors,
@@ -29,7 +30,7 @@ export function useAgentConfig(
   systemPrompt: string,
   getSelectedSkillsPrompt?: () => string | undefined,
   getWritingStyleIdOverride?: () => string | null | undefined,
-): UseAgentConfigResult {
+): UseAgentConfigResult & { forMode: (mode: AiWorkflowMode) => UseAgentConfigResult } {
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel)
   const novelConfig = useWikiStore((s) => s.novelConfig)
@@ -122,9 +123,9 @@ export function useAgentConfig(
     [outlineConversations],
   )
 
-  return useMemo(() => {
+  const forMode = useCallback((mode: AiWorkflowMode): UseAgentConfigResult => {
     // 推理程度不再有会话级覆盖：档位由供应商配置（聊天框悬停弹窗写回的那一份）决定。
-    const agentLlmConfig = resolveAgentSessionModel(baseLlmConfig, novelConfig, aiWorkflowMode)
+    const agentLlmConfig = resolveAgentSessionModel(baseLlmConfig, novelConfig, mode)
     const modelOk = modelSupportsTools(agentLlmConfig.model, agentLlmConfig.provider)
     const fcEnabled = isFunctionCallingEnabled(agentLlmConfig)
     const supportsTools = modelOk && fcEnabled
@@ -167,7 +168,7 @@ export function useAgentConfig(
       llmConfig: agentLlmConfig,
       maxContextSize: agentLlmConfig.maxContextSize,
       chapterWritingLlmConfig,
-      aiWorkflowMode,
+      aiWorkflowMode: mode,
       runDeepChapterGeneration,
       draftMode: novelMode,
       projectPath: normalizePath(projectPath),
@@ -195,7 +196,6 @@ export function useAgentConfig(
     skillConfigLoaded,
     baseLlmConfig,
     providerConfigs,
-    aiWorkflowMode,
     getSearchApiConfig,
     getUserSkills,
     systemPrompt,
@@ -207,4 +207,5 @@ export function useAgentConfig(
     getWritingStyleIdOverride,
     pluginTools,
   ])
+  return useMemo(() => ({ ...forMode(aiWorkflowMode), forMode }), [aiWorkflowMode, forMode])
 }

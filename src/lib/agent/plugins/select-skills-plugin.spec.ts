@@ -22,8 +22,8 @@ const availableSkills = [
   skill({ id: "motivation", name: "人物动机", kind: ["planning"], stages: ["planning", "drafting"], modes: ["standard", "strict"] }),
   skill({ id: "conflict", name: "冲突升级", kind: ["structure"], stages: ["drafting"], modes: ["standard", "strict"] }),
   skill({ id: "plot-review", name: "剧情自检", kind: ["review"], stages: ["review"], modes: ["standard", "strict"] }),
-  skill({ id: "output-protocol", name: "正文输出协议", kind: ["output"], stages: ["output"], modes: ["fast", "standard", "strict"] }),
-  skill({ id: "de-ai", name: "基础去AI味", kind: ["style"], stages: ["rewrite", "output"], modes: ["fast", "standard", "strict"] }),
+  skill({ id: "output-protocol", name: "正文输出协议", kind: ["output"], stages: ["output"], modes: ["autonomous", "standard", "strict"] }),
+  skill({ id: "de-ai", name: "基础去AI味", kind: ["style"], stages: ["rewrite", "output"], modes: ["autonomous", "standard", "strict"] }),
   skill({ id: "mainline", name: "主线检查", kind: ["review"], stages: ["review"], modes: ["strict"] }),
   skill({ id: "foreshadow", name: "伏笔管理", kind: ["structure", "review"], stages: ["planning", "review"], modes: ["strict"] }),
   skill({ id: "pace", name: "节奏检查", kind: ["review"], stages: ["review"], modes: ["strict"] }),
@@ -32,7 +32,7 @@ const availableSkills = [
 ]
 
 describe("SelectSkillsPlugin", () => {
-  it("selects old fast lightweight skills for standard mode", async () => {
+  it("selects lightweight skills for standard mode", async () => {
     const plugin = createSelectSkillsPlugin()
 
     const result = await plugin.run({
@@ -87,7 +87,7 @@ describe("SelectSkillsPlugin", () => {
     ])
   })
 
-  it("does not auto-select skills in fast mode", async () => {
+  it("does not auto-select skills in autonomous mode", async () => {
     const plugin = createSelectSkillsPlugin()
 
     const result = await plugin.run({
@@ -95,7 +95,7 @@ describe("SelectSkillsPlugin", () => {
       projectPath: "/project",
       agentConfig: {} as any,
       novelMode: true,
-      aiWorkflowMode: "fast",
+      aiWorkflowMode: "autonomous",
       availableSkills,
       taskRoute: { intent: "write_chapter", confidence: 0.95, extractedParams: {} },
     })
@@ -231,7 +231,7 @@ describe("SelectSkillsPlugin", () => {
       name: "combat-action",
       kind: ["style"],
       stages: ["drafting"],
-      modes: ["fast", "standard", "strict"],
+      modes: ["autonomous", "standard", "strict"],
       categoryId: SKILL_ROUTE_CATEGORY_IDS.writing,
     })
 
@@ -267,14 +267,14 @@ describe("SelectSkillsPlugin", () => {
     ])
   })
 
-  it("keeps explicit skills in fast mode without auto-selecting helpers", async () => {
+  it("keeps explicit skills in autonomous mode without auto-selecting helpers", async () => {
     const plugin = createSelectSkillsPlugin()
     const combat = skill({
       id: "combat",
       name: "combat-action",
       kind: ["style"],
       stages: ["drafting"],
-      modes: ["fast", "standard", "strict"],
+      modes: ["autonomous", "standard", "strict"],
       categoryId: SKILL_ROUTE_CATEGORY_IDS.writing,
     })
 
@@ -283,7 +283,7 @@ describe("SelectSkillsPlugin", () => {
       projectPath: "/project",
       agentConfig: {} as any,
       novelMode: true,
-      aiWorkflowMode: "fast",
+      aiWorkflowMode: "autonomous",
       availableSkills: [...availableSkills, combat],
       selectedSkills: [combat],
       taskRoute: { intent: "write_chapter", confidence: 0.95, extractedParams: {} },

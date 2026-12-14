@@ -34,6 +34,7 @@ import {
 } from "@/lib/reference/providers"
 import { isSupportedReference, type ReferenceToken } from "@/lib/reference/types"
 import { collectReferencedStylePresetIds, STYLE_SKILL_SUBTYPE } from "@/lib/reference/style-reference"
+import { prepareAutonomousWriting, autonomousWritingPrompt } from "@/lib/agent/autonomous-writing"
 import { runAiChatSession } from "@/lib/agent/ai-chat-session"
 import {
   RequiredToolFallbackError,
@@ -118,11 +119,7 @@ import { decideChapterSaveStrategy, detectGeneratedTargetChapterNumber } from "@
 import { getOpenDocumentGuard } from "@/lib/mcp/open-document"
 
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import {
-  buildOutlineFindProtocol,
-  splitOutlineFindProtocolForCache,
-  shouldIncludeOutlineFindProtocol,
-} from "@/lib/novel/outline-find-protocol"
+import { splitOutlineFindProtocolForCache } from "@/lib/novel/outline-find-protocol"
 import { createContextTrace, finishTrace, setContextInfo, type ContextTrace } from "@/lib/agent/context-trace"
 import { settleRunningAgentToolCalls } from "@/lib/agent/tool-events"
 import { runNovelPrePluginChain } from "@/lib/agent/novel-pre-plugin-chain"
@@ -170,20 +167,6 @@ import {
   notifyChapterWritingOutcome,
 } from "@/lib/system-notification"
 
-/** 快速模式普通对话（general_chat）时不给模型暴露的小说资料读取类工具，避免对无关问候无谓读取记忆/资料浪费 token。 */
-const NOVEL_CONTEXT_READ_TOOLS = new Set([
-  "read_chapter",
-  "read_outline",
-  "read_memory",
-  "read_chat_history",
-  "read_outline_history",
-  "search_chapters",
-  "list_chapters",
-  "list_outlines",
-  "list_memories",
-])
-
-
 /* spec-test patterns */
 const rawTaskRoute: { intent: string } | null = { intent: "general_chat" }
 const shouldRunNovelPrePluginChain = false
@@ -197,10 +180,10 @@ const aiWorkflowModeOptions: Array<{
   routeDescription: string
 }> = [
   {
-    mode: "fast",
-    label: "快速",
-    description: "普通对话",
-    routeDescription: "快速模式像普通对话一样直接出结果，可读取上下文，但不自动启用 Skill、不走多任务写作循环、不分析剧情走向。",
+    mode: "autonomous",
+    label: "自主",
+    description: "Goal · 目标驱动",
+    routeDescription: "你定目标，模型自行安排步骤，按需查阅前文、调用工具。写完直接交稿，不自动审稿。",
   },
   {
     mode: "standard",
@@ -279,7 +262,7 @@ function appendWebSearchTrace(trace: ContextTrace, event: AgentToolEvent): Conte
 }
 
 function getWorkflowModeOption(mode: AiWorkflowMode) {
-  return aiWorkflowModeOptions.find((option) => option.mode === mode) ?? aiWorkflowModeOptions[1]
+  return aiWorkflowModeOptions.find((option) => option.mode === mode) ?? aiWorkflowModeOptions.find((option) => option.mode === "standard")!
 }
 
 function buildWorkflowRouteActivityContent(
@@ -287,6 +270,7 @@ function buildWorkflowRouteActivityContent(
   route: TaskRouteResult | null,
 ): string {
   const option = getWorkflowModeOption(mode)
+  if (mode === "autonomous") return option.routeDescription
   return [
     `当前模式：${option.label}模式（${option.description}）。`,
     `执行路线：${option.routeDescription}`,
@@ -324,11 +308,8 @@ export function buildChatAgentSystemPrompt(options: {
   writingWebSearchEnabled?: boolean
   agentWritingSkills?: UserSkill[]
   projectName?: string
-  targetChapterNumber?: number
   /** 共创（discuss）讨论轮的目标章节标识，用于拼接方向推演规则。 */
   chapterDiscussModule?: string
-  /** 仅章节写作且不会走 pre-plugin 时注入，避免与 build_system_prompt plugin 重复 */
-  includeOutlineFindProtocol?: boolean
   /**
    * 本轮请求是否真的会携带工具（= 供应商开关开着 且 模型不在黑名单里）。
    *
@@ -339,6 +320,10 @@ export function buildChatAgentSystemPrompt(options: {
    */
   toolsEnabled?: boolean
 }): string {
+  if (options.aiWorkflowMode === "autonomous") {
+    // 工具清单在发送时由 prepareAutonomousWriting 按实际注册表生成。
+    return autonomousWritingPrompt(options.toolsEnabled === false ? [] : undefined, resolveChapterLengthSpec().targetChars)
+  }
   const toolsEnabled = options.toolsEnabled !== false
   const lines = toolsEnabled
     ? [
@@ -364,11 +349,7 @@ export function buildChatAgentSystemPrompt(options: {
     lines.push("当前处于资料写入模式，用户可能希望把对话内容整理写入资料库。")
   }
   if (options.novelMode) {
-    if (options.aiWorkflowMode === "fast") {
-      lines.push("小说模式下，如果用户要求生成、续写或改写章节，只输出可直接放入章节库的正文。")
-      lines.push("章节生成、续写或改写任务的最终回复必须只包含章节正文，不要把工具读取过程、写作计划或执行过程展示给用户。")
-      lines.push("不要输出读取说明、执行总结、完成目标表格、章节结构、后续建议、引用来源或 Markdown 表格；章节标题和正文以外的内容都不要输出。")
-    } else if (options.aiWorkflowMode === "discuss") {
+    if (options.aiWorkflowMode === "discuss") {
       // 共创讨论轮：只做方向推演，不产出正文，也不得调用章节工作流。
       lines.push(buildChapterDiscussPhaseSystemRules(options.chapterDiscussModule ?? ""))
     } else if (!toolsEnabled) {
@@ -383,12 +364,7 @@ export function buildChatAgentSystemPrompt(options: {
       lines.push("禁止复述、改写、摘要或续写工具已交付的正文，也不要输出读取说明、执行总结、完成目标表格、章节结构、后续建议、引用来源或 Markdown 表格。")
       lines.push("一次只处理一章：即使用户要求多章，也只调用一次 run_chapter_workflow，交付后结束并让用户再发下一章请求。")
     }
-    if (options.includeOutlineFindProtocol) {
-      lines.push(buildOutlineFindProtocol(options.targetChapterNumber))
-    }
-    if (options.aiWorkflowMode === "fast") {
-      lines.push("快速模式下可以读取必要上下文；除非用户明确要求使用工作流或 Skill，否则不要主动调用 run_chapter_workflow。")
-    } else if (options.aiWorkflowMode === "discuss") {
+    if (options.aiWorkflowMode === "discuss") {
       lines.push("本轮不要调用 run_chapter_workflow，也不要输出章节正文；只给出方向与关键判断。")
     } else if (toolsEnabled) {
       lines.push("章节生成、续写、改写或润色必须调用 run_chapter_workflow 工具；未调用前禁止输出章节终稿正文。")
@@ -396,9 +372,6 @@ export function buildChatAgentSystemPrompt(options: {
   }
   if (options.aiWorkflowMode) {
     switch (options.aiWorkflowMode) {
-      case "fast":
-        lines.push("快速模式：像普通对话一样直接出结果，不自动启用 Skill，不走多任务写作循环，不分析剧情走向。")
-        break
       case "standard":
         lines.push("标准模式：读取上下文，生成任务书和正文初稿后直接完成，不做正文后审核。")
         break
@@ -408,12 +381,8 @@ export function buildChatAgentSystemPrompt(options: {
       case "discuss":
         lines.push("共创模式：读取前文并推演后续走向，给出 3-4 个不同故事类型的方向供作者挑选；选定方向前不产出正文。")
         break
-      }
-    if (
-      options.writingWebSearchEnabled
-      && toolsEnabled
-      && options.aiWorkflowMode !== "fast"
-    ) {
+    }
+    if (options.writingWebSearchEnabled && toolsEnabled) {
       lines.push("会联网搜索。外部公开资料才使用 web_search，不得声称已经搜索。库内剧情、伏笔、人物和设定不要发到公网。未使用联网资料时，在回复末尾注明。")
     }
   }
@@ -1017,7 +986,7 @@ export function ChatPanel() {
     const updatePosition = () => {
       const rect = workflowModeTriggerRef.current?.getBoundingClientRect()
       if (!rect) return
-      setWorkflowModeDropdownStyle({ ...getUiTestAiMenuStyle(rect, 320, true), maxHeight: "none" })
+      setWorkflowModeDropdownStyle({ ...getUiTestAiMenuStyle(rect, 320, true), overflowY: "auto" })
       return
     }
     const raf = requestAnimationFrame(updatePosition)
@@ -1146,14 +1115,13 @@ export function ChatPanel() {
       : sessionWritingStyleId),
     [sessionWritingStyleId],
   )
+  const currentAgent = useAgentConfig(agentSystemPrompt, getSelectedSkillsPrompt, getWritingStyleIdOverride)
   const {
     config: agentConfig,
-    registry: agentRegistry,
-    supportsTools: agentSupportsTools,
     skillConfigLoaded: agentSkillConfigLoaded,
     skillConfig: agentSkillConfig,
     writingSkills: agentUserWritingSkills,
-  } = useAgentConfig(agentSystemPrompt, getSelectedSkillsPrompt, getWritingStyleIdOverride)
+  } = currentAgent
   const deferredReferenceText = useDeferredValue(referenceText)
   const liveContextUsage = useMemo(() => {
     const historyMessages = selectContextHistoryMessages(
@@ -1451,6 +1419,12 @@ export function ChatPanel() {
       const tokens = referenceTokens.filter(isSupportedReference)
       const userVisibleText = (displayText ?? plainText).trim()
       const sessionWorkflowMode = sendOptions?.workflowMode ?? aiWorkflowMode
+      const autonomous = sessionWorkflowMode === "autonomous"
+      // 共创转正文、旧消息重试时，界面模式可能仍是共创或已切换到别的模式。
+      const { config: agentConfig, registry: agentRegistry, supportsTools: agentSupportsTools } =
+        sessionWorkflowMode !== aiWorkflowMode && (autonomous || aiWorkflowMode === "autonomous")
+          ? currentAgent.forMode(sessionWorkflowMode)
+          : currentAgent
       setDeAiSkillWarningMessage("")
       // 新一轮对话清空上一轮的章节保存提示，避免「已保存为第X章」残留在新消息下方
       setChapterSaveStatus("")
@@ -1461,6 +1435,10 @@ export function ChatPanel() {
       }
       if (!project) {
         setDeAiSkillWarningMessage("请先打开一个项目")
+        return
+      }
+      if (autonomous && agentConfig && !agentConfig.llmConfig.model.trim() && agentConfig.llmConfig.provider !== "antigravity-cli") {
+        setDeAiSkillWarningMessage("聊天框选中的写作模型不可用，请重新选择模型。")
         return
       }
       if (!agentSkillConfigLoaded || !agentConfig) {
@@ -1594,10 +1572,10 @@ export function ChatPanel() {
       let taskDirective = ""
       let goldenDirective = ""
       let prePluginResult: PrePluginChainResult | null = null
-      const shouldRunNovelPrePluginChain = novelMode && sessionWorkflowMode !== "fast"
+      const shouldRunNovelPrePluginChain = novelMode && !autonomous
       const explicitSkills = collectExplicitSkills(
         availableAgentSkills,
-        plainText,
+        autonomous ? "" : plainText,
         tokens
           .filter((token) => Boolean(token.skillId) || token.category === "skill")
           .map((token) => ({ skillId: token.skillId, title: token.title })),
@@ -1707,7 +1685,27 @@ export function ChatPanel() {
       // 用户气泡已经进列表。意图分类是网络调用，必须放在这次刷新之后，
       // 否则发送后要等分类接口返回，对话页才会出现这句话。
       // 共创里用户已经点了「写这一章」：这是产品动作，直接钉成续写。
-      const taskRoute = novelMode
+      let autonomousSession: Awaited<ReturnType<typeof prepareAutonomousWriting>> | undefined
+      if (autonomous) {
+        try {
+          autonomousSession = await prepareAutonomousWriting({
+            config: agentConfig, projectPath: pp, task: plainText, signal: controller.signal,
+            selectedFile, lastGeneratedChapterNumber,
+            writingStyleIdOverride: referencedStylePresetIds[0] ?? sessionWritingStyleId,
+            onRetrievalWarning: (warning) => toast.info(warning),
+          })
+          if (!autonomousSession.tools.length) toast.info("本轮工具不可用，写作模型将依据已有资料直接作答。")
+        } catch (error) {
+          if (controller.signal.aborted) return
+          const failure = error instanceof Error ? error : new Error(String(error))
+          markError(failure)
+          useChatStore.getState().failConversationRun(capturedConvId, failure.message, runId)
+          showRunErrorToast(failure)
+          finishAgentSession()
+          return
+        }
+      }
+      const taskRoute = novelMode && !autonomous
         ? await routeTask(plainText, sendOptions?.chapterDiscussPhase === "generation"
           ? { classification: { intent: "continue_chapter", confidence: 1 }, signal: controller.signal }
           : { llmConfig: agentConfig.llmConfig, signal: controller.signal, history: activeConvMessages })
@@ -1743,30 +1741,21 @@ export function ChatPanel() {
           }
         : taskRoute
 
-      const sessionAgentSystemPrompt = buildChatAgentSystemPrompt({
+      const sessionAgentSystemPrompt = autonomousSession?.systemPrompt ?? buildChatAgentSystemPrompt({
         novelMode,
         mode,
         chatEditModeEnabled,
         aiWorkflowMode: sessionWorkflowMode,
         writingWebSearchEnabled,
         projectName: project?.name,
-        targetChapterNumber,
         // 共创讨论轮把目标章节标识传给方向推演规则。
         chapterDiscussModule: targetChapterNumber ? `第${targetChapterNumber}章` : undefined,
-        // pre-plugin 会注入找纲协议；仅在不会跑 pre-plugin 的章节写作路径由这里注入一次
-        includeOutlineFindProtocol:
-          shouldIncludeOutlineFindProtocol(effectiveTaskRoute?.intent) &&
-          !(novelMode && sessionWorkflowMode !== "fast"),
         // 本轮是否真的带工具（关闭 Function Calling / 模型在黑名单时是 false）。
         // 提示词必须跟着降级成「直接生成内容」，否则它要求的工具根本不存在。
         toolsEnabled: agentSupportsTools,
       })
 
-      // 快速模式普通对话（general_chat）与小说内容无关：不预载小说上下文、不给模型暴露读取类工具，
-      // 避免对「你好」这类问候白白读取记忆/资料浪费 token；小说相关问题仍按原逻辑读取。
-      const isQuickGeneralChat = sessionWorkflowMode === "fast" && effectiveTaskRoute?.intent === "general_chat"
-
-      if (novelMode && effectiveTaskRoute && !isQuickGeneralChat) {
+      if (novelMode && effectiveTaskRoute) {
         const contextHub = getContextHub(pp)
         try {
           contextHubResult = await contextHub.prepare({
@@ -1859,7 +1848,7 @@ export function ChatPanel() {
       const sessionSkillsPrompt = buildSelectedSkillsPrompt(sessionSelectedSkills)
       selectedSkillsPromptRef.current = sessionSkillsPrompt
 
-      if (novelMode) {
+      if (novelMode && !autonomous) {
         const now = Date.now()
         const routeEvent = createAgentActivityEvent({
           id: `chat_route:${assistantMessage.id}:${now}`,
@@ -1898,7 +1887,7 @@ export function ChatPanel() {
       const qmQuaiSystemPrompt = shouldUseQmQuaiSkill ? buildQmQuaiSystemPrompt() : ""
       novelContextPrompt = ""
 
-      if (novelMode && effectiveTaskRoute && !isQuickGeneralChat) {
+      if (novelMode && effectiveTaskRoute) {
         try {
           taskDirective = agentSupportsTools ? buildTaskDirective(effectiveTaskRoute) : ""
           const goldenThreeChapter = detectGoldenThreeChapterRequest(plainText, effectiveTaskRoute.chapterNumber)
@@ -1959,7 +1948,9 @@ export function ChatPanel() {
       const {
         skill: effectiveDeAiSkill,
         warning: deAiSkillWarning,
-      } = await loadEffectiveDeAiSkillSafely(project.path, activeConv?.selectedDeAiSkillId)
+      } = autonomous && !activeConv?.selectedDeAiSkillId && !activeConv?.deAiMode
+        ? { skill: null, warning: "" }
+        : await loadEffectiveDeAiSkillSafely(project.path, activeConv?.selectedDeAiSkillId)
       if (deAiSkillWarning) {
         setDeAiSkillWarningMessage(deAiSkillWarning)
       }
@@ -1972,6 +1963,8 @@ export function ChatPanel() {
         || prePluginResult?.dynamicSystemRulesPrompt !== undefined
       const baseSystemPrompt = [
         prePluginSystemPrompt || sessionAgentSystemPrompt,
+        autonomous ? sessionSkillsPrompt : "",
+        autonomous && planBlueprint ? `## 用户已选定的写作方向\n${planBlueprint}` : "",
         qmQuaiSystemPrompt ? `## QM-QUAI 技能\n${qmQuaiSystemPrompt}` : "",
         prePluginSystemPrompt ? "" : novelContextPrompt,
       ].filter(Boolean).join("\n")
@@ -1982,7 +1975,7 @@ export function ChatPanel() {
             "",
             "## 当前会话去AI味技能",
             buildDeAiSkillSystemPrompt(effectiveDeAiSkill.content),
-            (!prePluginSystemPrompt && sessionSelectedSkills.length > 0
+            (!autonomous && !prePluginSystemPrompt && sessionSelectedSkills.length > 0
               ? `## 当前会话写作技能\n${sessionSkillsPrompt}`
               : ""),
           ].filter(Boolean).join("\n")
@@ -2036,7 +2029,7 @@ export function ChatPanel() {
       const userContent = contextHubPromptParts
         ? withContextHubTaskContent(baseUserContent, contextHubPromptParts.taskContext)
         : baseUserContent
-      const readChapterToolAvailable = !isQuickGeneralChat && (
+      const readChapterToolAvailable = autonomousSession ? autonomousSession.registry.has("read_chapter") : (
         !prePluginResult?.enabledToolNames
         || prePluginResult.enabledToolNames.includes("read_chapter")
       )
@@ -2059,8 +2052,8 @@ export function ChatPanel() {
       const historyBudget = Math.max(0, Math.min(Math.floor(windowTokens * 0.05), Math.floor(windowTokens * 0.75) - fixedTokens))
       const historyMessages = selectContextHistoryMessages(foldedHistory, contextHubResult?.sessionSummary, historyBudget)
       const agentMessages: AgentMessage[] = [...prefixMessages, ...historyMessages, currentRequest]
-      const sessionRegistry = new ToolRegistry()
-      agentRegistry.list().forEach((tool) => sessionRegistry.register(tool))
+      const sessionRegistry = autonomousSession?.registry ?? new ToolRegistry()
+      if (!autonomous) agentRegistry.list().forEach((tool) => sessionRegistry.register(tool))
       if (contextHubResult) {
         registerAllBuiltInTools(sessionRegistry, {
           wikiPath: `${pp}/wiki`,
@@ -2080,7 +2073,7 @@ export function ChatPanel() {
           ],
         })
       }
-      const workflowTool = agentRegistry.get("run_chapter_workflow")
+      const workflowTool = autonomous ? undefined : agentRegistry.get("run_chapter_workflow")
       if (workflowTool) {
         sessionRegistry.register({
           ...workflowTool,
@@ -2110,12 +2103,11 @@ export function ChatPanel() {
         })
         // 共创讨论轮禁用正文生成与写入类工具，避免模型在方向推演时生成正文。
         const chapterDiscussActive = sessionWorkflowMode === "discuss"
-        const sessionTools = (chapterDiscussActive
+        const sessionTools = autonomousSession?.tools ?? (chapterDiscussActive
           ? agentConfig.tools.filter(
               (tool) => tool.name !== "run_chapter_workflow" && tool.category !== "write",
             )
           : agentConfig.tools)
-          .filter((tool) => !(isQuickGeneralChat && NOVEL_CONTEXT_READ_TOOLS.has(tool.name)))
         const advertisedTools = prePluginResult?.enabledToolNames
           ? sessionTools.filter((tool) => prePluginResult.enabledToolNames!.includes(tool.name))
           : sessionTools
@@ -2143,6 +2135,7 @@ export function ChatPanel() {
           agentConfig: {
             ...agentConfig,
             tools: sessionTools,
+            autonomousWriting: autonomousSession?.autonomousWriting,
             systemPrompt: systemPromptForConfig,
             projectPath,
             // 不传 taskGoal：它写的是"初始任务目标"，由 runner 取会话首条 user 消息，
@@ -2464,7 +2457,7 @@ export function ChatPanel() {
             }),
           )
         }
-        if (!hasAgentError) {
+        if (!autonomous && !hasAgentError) {
           enqueueUserMemoryLearning({
             message: plainText,
             llmConfig: agentConfig.llmConfig,
@@ -2524,12 +2517,10 @@ export function ChatPanel() {
       }
     },
     [
-      agentConfig,
-      agentRegistry,
+      currentAgent,
+      sessionWritingStyleId,
       agentSkillConfig,
       agentSkillConfigLoaded,
-      agentSupportsTools,
-      agentSystemPrompt,
       agentUserWritingSkills,
       aiWorkflowMode,
       availableAgentSkills,
@@ -3005,7 +2996,7 @@ export function ChatPanel() {
                         {workflowModeDropdownOpen && workflowModeDropdownStyle && createPortal(
                           <>
                             <div className="fixed inset-0" style={{ zIndex: 9998 }} onClick={() => setWorkflowModeDropdownOpen(false)} />
-                            <div ref={workflowModeDropdownRef} data-ui-ai-menu="mode" role="listbox" className="fixed rounded-md border bg-popover p-1 shadow-md" style={{ ...workflowModeDropdownStyle, maxHeight: "none", overflow: "visible", zIndex: 9999 }}>
+                            <div ref={workflowModeDropdownRef} data-ui-ai-menu="mode" role="listbox" className="fixed rounded-md border bg-popover p-1 shadow-md" style={{ ...workflowModeDropdownStyle, zIndex: 9999 }}>
                               {aiWorkflowModeOptions.map(({ mode, label, description, routeDescription }) => (
                                 <button key={mode} type="button" role="option" aria-selected={aiWorkflowMode === mode} className="flex w-full items-start gap-2 rounded-sm px-3 py-2 text-left hover:bg-accent" onClick={() => { selectWorkflowMode(mode); setWorkflowModeDropdownOpen(false) }}>
                                   <Check className={`mt-0.5 h-4 w-4 shrink-0 ${aiWorkflowMode === mode ? "opacity-100" : "opacity-0"}`} />

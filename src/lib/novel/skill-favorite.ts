@@ -1,4 +1,4 @@
-import type { SkillKind, SkillStage, SkillMode, SkillCategory, UserSkill } from "@/lib/novel/skill-library"
+import { normalizeSkillModes, type SkillKind, type SkillStage, type SkillMode, type SkillCategory, type UserSkill } from "@/lib/novel/skill-library"
 import type { DeAiSkill } from "@/lib/novel/de-ai-skill-library"
 import { getStore } from "@/lib/web-store"
 
@@ -88,7 +88,7 @@ export function buildDeAiSnapshot(
     content,
     kind: ["style"],
     stages: ["rewrite", "output"],
-    modes: ["fast", "standard", "strict"],
+    modes: ["autonomous", "standard", "strict"],
     category: "去AI味",
     templateId: skill.templateId,
   }
@@ -109,7 +109,10 @@ export async function loadFavorites(): Promise<FavoriteSkillConfig> {
     if (!Array.isArray(config.favorites)) return EMPTY_FAVORITE_CONFIG
     return {
       version: 1,
-      favorites: config.favorites.filter(isValidFavoriteEntry),
+      favorites: config.favorites.filter(isValidFavoriteEntry).map(entry => ({
+        ...entry,
+        snapshot: { ...entry.snapshot, modes: normalizeSkillModes(entry.snapshot.modes) },
+      })),
     }
   } catch (err) {
     console.warn("[skill-favorite] 加载收藏配置失败:", err)

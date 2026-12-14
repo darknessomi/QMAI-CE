@@ -284,7 +284,11 @@ export class AgentRunner {
         },
       }
 
-      const toolsAllowed = isFunctionCallingEnabled(config.llmConfig) && config.tools.length > 0
+      const finalAnswerOnly = config.autonomousWriting && round === maxRounds - 1
+      if (finalAnswerOnly) {
+        workingMessages.push({ role: "system", content: "工具轮次已用完。请依据已有资料直接完成本轮目标，不再调用工具。" })
+      }
+      const toolsAllowed = !finalAnswerOnly && isFunctionCallingEnabled(config.llmConfig) && config.tools.length > 0
       let openaiTools = toolsAllowed ? toOpenAITools(config.tools) : undefined
       let attemptedToolsFallback = false
       const buildRequestOverrides = (baseOverrides = config.requestOverrides) =>
@@ -331,6 +335,13 @@ export class AgentRunner {
       }
       const retryWithoutTools = async () => {
         attemptedToolsFallback = true
+        if (config.autonomousWriting) {
+          workingMessages.push({ role: "system", content: "本轮工具不可用，请仅依据已有资料直接完成，不要假装调用工具。" })
+          callbacks.onActivityEvent?.({
+            id: "autonomous:tools_unavailable", kind: "stage_output", stageId: "agent_dispatch",
+            title: "工具不可用", content: "模型不支持工具调用，已改用现有资料作答。", timestamp: Date.now(),
+          })
+        }
         openaiTools = undefined
         roundText = ""
         roundHookText = null
@@ -421,6 +432,10 @@ export class AgentRunner {
 
       const toolCalls = accumulateToolCalls(toolCallDeltas)
 
+      if (config.autonomousWriting && !openaiTools && toolCalls.length > 0) {
+        callbacks.onError(new Error("工具已不可用，写作模型未返回最终内容。"))
+        return record
+      }
       if (toolCalls.length === 0) {
         const missingRequired = missingRequiredToolsOnce({
           requiredToolsOnce: requiredTools,

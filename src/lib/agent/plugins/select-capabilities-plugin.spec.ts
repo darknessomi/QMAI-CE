@@ -16,7 +16,7 @@ describe("SelectCapabilitiesPlugin", () => {
       name: "Output Protocol",
       kind: ["output"],
       stages: ["output"],
-      modes: ["fast", "standard", "strict"],
+      modes: ["autonomous", "standard", "strict"],
       content: "private skill content",
     })
     const availableCapabilities = buildAvailableCapabilities({

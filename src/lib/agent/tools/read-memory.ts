@@ -1,5 +1,6 @@
 import type { Tool } from "../types"
 import { readMarkdownResource, type ReadTextFile } from "./read-markdown-resource"
+import { isAiExcludedContent } from "@/lib/novel/ai-exclude"
 import { readFile } from "@/commands/fs"
 
 const MEMORY_ALIAS_FILES: Array<{ fileName: string; label: string; patterns: RegExp[] }> = [
@@ -64,7 +65,7 @@ async function readMemoryAliases(
   for (const alias of aliasFiles) {
     try {
       const content = await readTextFile(`${memoryDir}/${alias.fileName}`)
-      if (content.trim()) {
+      if (content.trim() && !isAiExcludedContent(content)) {
         sections.push(`## ${alias.label}\n\n${content}`)
       }
     } catch {

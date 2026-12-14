@@ -1281,7 +1281,7 @@ describe("runDeepChapterGeneration", () => {
         userRequest: "生成第3章",
         chapterNumber: 3,
         llmConfig,
-        aiWorkflowMode: "fast",
+        aiWorkflowMode: "standard",
       },
       { onActivityEvent: (event) => activityEvents.push(event) },
       deps,
@@ -1652,21 +1652,7 @@ describe("runDeepChapterGeneration", () => {
     expect(delivered).toHaveBeenCalledWith(chapter)
   })
 
-  it("uses fast, standard, and strict workflow routes", async () => {
-    const skippedCollect = vi.fn(async () => ({ markdown: "", searchedNames: [], notes: [] }))
-    const fastDeps = { ...createDeps(), collectWritingEntityWebSearch: skippedCollect }
-    const fastActivity: AgentActivityEvent[] = []
-    await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "生成第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
-      { onActivityEvent: (event) => fastActivity.push(event) },
-      fastDeps,
-    )
-    expect(fastDeps.streamChat).toHaveBeenCalledTimes(2)
-    expect(fastDeps.reviewChapter).not.toHaveBeenCalled()
-    expect(skippedCollect).not.toHaveBeenCalled()
-    expect(fastActivity.some((event) => event.content.includes("进入阶段6"))).toBe(false)
-    expect(fastActivity.some((event) => event.content.includes("若有剩余问题再局部修改"))).toBe(false)
-
+  it("uses standard and strict workflow routes", async () => {
     const standardCollect = vi.fn(async () => ({ markdown: "", searchedNames: [], notes: [] }))
     const standardDeps = { ...createDeps(), collectWritingEntityWebSearch: standardCollect }
     const standardThinking: string[] = []
@@ -1901,16 +1887,6 @@ describe("runDeepChapterGeneration", () => {
   })
 
   it("keeps workflow visibility aligned with the selected mode route", async () => {
-    const fastEvents: Array<{ name: string; result?: string }> = []
-    await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "生成第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
-      { onWorkflowEvent: (event) => fastEvents.push(event) },
-      createDeps(),
-    )
-    expect(fastEvents.some((event) => event.name === "chapter_review")).toBe(false)
-    expect(fastEvents.some((event) => event.name === "chapter_final_polish")).toBe(false)
-    expect(fastEvents.find((event) => event.name === "chapter_complete")?.result).toContain("快速模式写作完成")
-
     const standardEvents: Array<{ name: string; result?: string }> = []
     await runDeepChapterGeneration(
       { projectPath: "E:/Novel", userRequest: "生成第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
@@ -1922,7 +1898,7 @@ describe("runDeepChapterGeneration", () => {
     expect(standardEvents.find((event) => event.name === "chapter_complete")?.result).toContain("标准模式写作完成")
   })
 
-  it("keeps fast mode on a lightweight route without post-draft plan audits", async () => {
+  it("keeps standard mode on a lightweight route without post-draft plan audits", async () => {
     const deps = {
       ...createDeps(),
       runChapterExecutionContractBuild: vi.fn(async () => executionContract),
@@ -1951,7 +1927,7 @@ describe("runDeepChapterGeneration", () => {
         userRequest: "生成第三章",
         chapterNumber: 3,
         llmConfig,
-        aiWorkflowMode: "fast",
+        aiWorkflowMode: "standard",
         planBlueprint: "## 本章策划案\nS1：旧屋门口\n- 输出结果：主角进入旧屋。",
       },
       { onWorkflowEvent: (event) => events.push(event) },
@@ -1967,8 +1943,8 @@ describe("runDeepChapterGeneration", () => {
     expect(events.some((event) => event.name === "chapter_execution_report")).toBe(false)
     expect(events.some((event) => event.name === "chapter_plan_compliance")).toBe(false)
     const completeEvent = events.find((event) => event.name === "chapter_complete")
-    expect(completeEvent?.title).toBe("完成快速写作")
-    expect(completeEvent?.result).toContain("快速模式写作完成")
+    expect(completeEvent?.title).toBe("完成标准写作")
+    expect(completeEvent?.result).toContain("标准模式写作完成")
     expect(completeEvent?.result).not.toContain("多任务写作循环")
   })
 

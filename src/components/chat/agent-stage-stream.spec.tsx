@@ -123,7 +123,7 @@ describe("AgentStageStream", () => {
         id: "task_understanding",
         title: "任务理解",
         status: "done",
-        summary: "快速模式（普通对话）",
+        summary: "自主模式（自主写作）",
         events: [
           {
             id: "route-1",

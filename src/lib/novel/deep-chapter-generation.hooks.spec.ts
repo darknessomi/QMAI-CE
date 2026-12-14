@@ -144,12 +144,12 @@ afterEach(() => {
 })
 
 describe("无钩子：零开销直通", () => {
-  it("快速模式的结果与改动前一致，且没有任何钩子告警", async () => {
+  it("标准模式的结果与改动前一致，且没有任何钩子告警", async () => {
     const deps = createDeps()
     const onFinalContent = vi.fn()
 
     const result = await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
+      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
       { onFinalContent },
       deps,
     )
@@ -172,7 +172,7 @@ describe("草稿接缝", () => {
     }))
 
     const result = await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
+      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
       {},
       deps,
     )
@@ -190,7 +190,7 @@ describe("草稿接缝", () => {
     }))
 
     const result = await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
+      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
       {},
       deps,
     )
@@ -208,7 +208,7 @@ describe("草稿接缝", () => {
     }))
 
     await expect(runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
+      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
       {},
       deps,
     )).rejects.toThrow("本章包含敏感内容")
@@ -224,7 +224,7 @@ describe("草稿接缝", () => {
     }))
 
     const result = await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
+      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
       {},
       deps,
     )
@@ -276,7 +276,7 @@ describe("onChapterCompleted（观测）", () => {
     }))
 
     const result = await runDeepChapterGeneration(
-      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "fast" },
+      { projectPath: "E:/Novel", userRequest: "写第三章", chapterNumber: 3, llmConfig, aiWorkflowMode: "standard" },
       {},
       deps,
     )

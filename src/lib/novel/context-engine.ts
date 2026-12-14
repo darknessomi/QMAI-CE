@@ -151,12 +151,20 @@ export async function buildContextPack(
   projectPath: string,
   task: string,
   chapterNumber?: number,
-  options?: { categories?: DataSourceCategory[]; loadAdapter?: DataSourceLoadAdapter; signal?: AbortSignal; evidence?: ChapterSearchEvidence },
+  options?: { constraintsOnly?: boolean; categories?: DataSourceCategory[]; loadAdapter?: DataSourceLoadAdapter; signal?: AbortSignal; evidence?: ChapterSearchEvidence },
 ): Promise<ContextPack> {
   const pp = normalizePath(projectPath)
   if (!useWikiStore.getState().novelMode) return emptyPack(task)
   const context = buildLoadContext(pp, task, chapterNumber)
   const sources = getDataSourcesForCategories(options?.categories)
+  // 自主写作首轮只带项目硬约束。章节、记忆、索引和检索留给模型按需读取。
+  if (options?.constraintsOnly) {
+    const registry = new DataSourceRegistry()
+    registry.registerAll(sources.filter(({ name }) => ["sourceCanon", "canonRules", "writingStyle"].includes(name)))
+    const constraints = await registry.loadAll(context)
+    options.signal?.throwIfAborted()
+    return { ...emptyPack(task), ...constraints }
+  }
   const jev = getJevConfigState()
   const semantic = Boolean(jev.config || jev.error)
   const isSearchSource = (source: { name: string }) => source.name === "searchResults" || source.name === "graphSearchResults"

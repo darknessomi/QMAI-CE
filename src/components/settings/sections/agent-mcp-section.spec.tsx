@@ -113,6 +113,29 @@ describe("外部 Agent 服务设置", () => {
     expect(boundary.invoke).not.toHaveBeenCalledWith("mcp_set_enabled", expect.anything())
   })
 
+  it.each(["/", "\\"])("安装路径使用 %s 分隔时，文档按钮优先打开本地 README", async separator => {
+    const readme = `${files.path}/bundle/README.md`
+    await writeFileRaw(readme, "## MCP")
+    skillDir = skillDir.replaceAll("/", separator)
+    await mount()
+    await expect.poll(async () => {
+      await act(async () => {})
+      return findButton("复制")?.disabled
+    }).toBe(false)
+    await click("文档")
+    await expect.poll(() => boundary.openPath.mock.calls).toEqual([[readme]])
+    expect(boundary.openDoc).not.toHaveBeenCalled()
+  })
+
+  it("缺少本地 README 时定位到在线 MCP 接入说明", async () => {
+    await mount()
+    await click("文档")
+    await expect.poll(() => boundary.openDoc.mock.calls).toEqual([
+      ["https://github.com/darknessomi/QMAI-CE/blob/main/README.md#mcp"],
+    ])
+    expect(boundary.openPath).not.toHaveBeenCalled()
+  })
+
   it("能从 Windows 安装目录读取 Skill 并启用三个按钮", async () => {
     skillDir = String.raw`\\?\C:\QMaiWrite CE\_up_\skills\qmai-mcp`
     boundary.readFile.mockImplementation(async (path: string) => {

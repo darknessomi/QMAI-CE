@@ -1,3 +1,6 @@
+import { prepareAutonomousWriting } from "@/lib/agent/autonomous-writing"
+import { detectLastGeneratedChapterNumber } from "@/lib/novel/chapter-utils"
+import type { ToolFactoryOptions } from "@/lib/agent/tools"
 import { runAiChatSession } from "@/lib/agent/ai-chat-session"
 import { applyAgentActivityEvent, createAgentActivityEvent, createStageStartedEvent, settleRunningAgentStages } from "@/lib/agent/activity-trace"
 import { applyAgentToolActivityEvent, applyAgentToolEvent, settleRunningAgentToolCalls } from "@/lib/agent/tool-events"
@@ -27,6 +30,7 @@ export interface WritingSessionContext extends ResolvedWritingParameters {
   projectPath: string
   conversationId: string
   message: string
+  getChatConversations?: ToolFactoryOptions["getChatConversations"]
   history: Array<Pick<DisplayMessage, "role" | "content" | "chapterDiscussProtocol">>
   signal?: AbortSignal
   onActivityEvent?: (event: AgentActivityEvent) => void
@@ -89,9 +93,10 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
   const registry = new ToolRegistry()
   const novelMode = useWikiStore.getState().novelMode
   const toolsEnabled = effectiveToolsEnabled(ctx.agentLlm.model, ctx.agentLlm)
+  const autonomous = ctx.workflowMode === "autonomous"
   let chapterEvidence: ChapterSearchEvidence | undefined
-  ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "task_understanding", title: "识别写作任务", summary: "" }))
-  const taskRoute = await routeTask(ctx.message, {
+  if (!autonomous) ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "task_understanding", title: "识别写作任务", summary: "" }))
+  const taskRoute = autonomous ? null : await routeTask(ctx.message, {
     llmConfig: ctx.agentLlm,
     signal: ctx.signal,
     history: ctx.history,
@@ -108,7 +113,7 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
     getSkillConfig: () => skillConfig,
     getUserSkills: () => writingSkills,
     getSearchApiConfig: () => useWikiStore.getState().searchApiConfig,
-    getChatConversations: () => [],
+    getChatConversations: ctx.getChatConversations ?? (() => []),
     getOutlineConversations: () => [],
     disabledTools: ["write_chapter", "write_outline_node", "write_memory"],
     /*
@@ -125,8 +130,16 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
       chapterEvidence,
     }, ...args),
   })
-  ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "prepare_agent_context", title: "准备主 Agent 上下文", summary: "" }))
-  const prePlugin = await runNovelPrePluginChain({
+  const actor = autonomous ? "写作模型" : "主 Agent"
+  ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "prepare_agent_context", title: `准备${actor}上下文`, summary: "" }))
+  const autonomousSession = autonomous ? await prepareAutonomousWriting({
+    config: agentConfig, projectPath, task: ctx.message, signal: ctx.signal,
+    lastGeneratedChapterNumber: detectLastGeneratedChapterNumber(
+      ctx.history.filter(message => message.role === "assistant").map(message => message.content),
+    ),
+    onRetrievalWarning: ctx.onRetrievalWarning,
+  }) : undefined
+  const prePlugin = autonomous ? null : await runNovelPrePluginChain({
     config: toolsEnabled ? undefined : { disabledPlugins: ["select_capabilities", "build_system_prompt"] },
     deps: { buildContextPack: (project, task, chapter, options) => buildContextPack(project, task, chapter, { ...options, signal: ctx.signal }) },
     input: {
@@ -153,43 +166,45 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
   }
   const requiredToolsOnce = resolveRequiredToolsOnce({
     novelMode,
-    intent: taskRoute.intent,
+    intent: taskRoute?.intent,
     mode: ctx.workflowMode,
     enabledToolNames: toolsEnabled ? prePlugin?.enabledToolNames : [],
   })
-  const systemPrompt = toolsEnabled
+  const systemPrompt = autonomousSession?.systemPrompt ?? (toolsEnabled
     ? prePlugin?.finalSystemPrompt?.trim() || agentConfig.systemPrompt
-    : [agentConfig.systemPrompt, "本轮未启用工具，请直接根据已有资料完成用户要求。", prePlugin?.novelSystemPrompt].filter(Boolean).join("\n\n")
+    : [agentConfig.systemPrompt, "本轮未启用工具，请直接根据已有资料完成用户要求。", prePlugin?.novelSystemPrompt].filter(Boolean).join("\n\n"))
   const sourceRefs = chapterEvidence?.sources
     ?.filter(source => systemPrompt.includes(source.anchor + "\n"))
     .map(source => ({ type: "wiki", title: source.title, path: source.path }))
   ctx.onActivityEvent?.(createAgentActivityEvent({
     id: "prepare_agent_context:ready", stageId: "prepare_agent_context", kind: "stage_output",
     title: "写作上下文已准备",
-    content: sourceRefs?.length ? `已将 ${sourceRefs.length} 段原文引文加入上下文。` : "已组装本轮写作请求。",
+    content: autonomous && !toolsEnabled ? "本轮工具不可用，按现有资料直接作答。" : sourceRefs?.length ? `已将 ${sourceRefs.length} 段原文引文加入上下文。` : "已组装本轮写作请求。",
     sourceRefs,
   }))
   let reply = ""
-  ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "agent_dispatch", title: "等待主 Agent 响应", summary: "" }))
+  ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "agent_dispatch", title: `等待${actor}响应`, summary: "" }))
   let awaitingAgent = true
   const markAgentResponse = () => {
     if (!awaitingAgent) return
     awaitingAgent = false
     ctx.onActivityEvent?.({ id: "agent_dispatch:response", stageId: "agent_dispatch",
-      kind: "stage_output", title: "主 Agent 已响应", content: "已收到主 Agent 响应。", timestamp: Date.now() })
+      kind: "stage_output", title: `${actor}已响应`, content: `已收到${actor}响应。`, timestamp: Date.now() })
   }
   const record = await runAiChatSession({
     userMessage: ctx.message,
     projectPath,
     agentConfig: {
       ...agentConfig,
+      tools: autonomousSession?.tools ?? agentConfig.tools,
+      autonomousWriting: autonomousSession?.autonomousWriting,
       systemPrompt,
       projectPath,
       taskGoal: ctx.message,
       ...(requiredToolsOnce ? { requiredToolsOnce } : {}),
     },
     enabledToolNames: prePlugin?.enabledToolNames,
-    registry,
+    registry: autonomousSession?.registry ?? registry,
     messages: [
       { role: "system", content: systemPrompt },
       ...ctx.history.map((message) => ({ role: message.role as "user" | "assistant" | "system", content: message.content })),
@@ -311,6 +326,9 @@ export async function runWritingConversation(input: {
         try {
           reply = await (deps.runSession ?? runDefaultSession)({
             ...parameters, projectPath, conversationId: target.id, message, history, signal: controller.signal,
+            getChatConversations: parameters.workflowMode === "autonomous" ? () => loaded.conversations.map(({ id, title }) => ({
+              id, title, messages: loaded.messages.filter(item => item.conversationId === id && !item.discarded),
+            })) : undefined,
             onActivityEvent: (event) => {
               assistant.agentStages = applyAgentActivityEvent(assistant.agentStages, event)
               for (const source of event.sourceRefs ?? []) {

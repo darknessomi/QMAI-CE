@@ -1,5 +1,5 @@
 import type { AgentRunRecord, AgentStageTrace, AgentToolEvent } from "./types"
-import { activityEventFromToolEvent, applyAgentActivityEvent } from "./activity-trace"
+import { activityEventFromToolEvent, applyAgentActivityEvent, createStageStartedEvent, settleRunningAgentStages } from "./activity-trace"
 import { getWorkflowToolDescription, isWebResearchToolName } from "./workflow-trace"
 
 type ToolCallRecord = AgentRunRecord["toolCalls"][number]
@@ -109,5 +109,20 @@ export function applyAgentToolActivityEvent(
 ): AgentStageTrace[] {
   const activity = activityEventFromAgentToolEvent(event)
   if (!activity) return stages ?? []
-  return applyAgentActivityEvent(stages, activity)
+  if (!event.autonomousPhase) return applyAgentActivityEvent(stages, activity)
+
+  // 写作模型可以在交稿前继续查资料。移除临时的正文阶段，重新激活实际调用的工具。
+  let current = stages ?? []
+  if (event.type === "call_started") {
+    current = current.filter(stage => stage.id !== "autonomous_draft").map(stage =>
+      stage.id === activity.stageId && stage.status === "done"
+        ? { ...stage, status: "running", finishedAt: undefined }
+        : stage,
+    )
+  }
+  const next = applyAgentActivityEvent(current, activity)
+  if (event.autonomousPhase !== "draft") return next
+  return applyAgentActivityEvent(settleRunningAgentStages(next, "done", event.timestamp), createStageStartedEvent({
+    stageId: "autonomous_draft", title: "撰写正文", summary: "写作模型根据已获取的资料撰写正文。", timestamp: event.timestamp,
+  }))
 }

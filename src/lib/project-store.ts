@@ -29,7 +29,7 @@ import { migrateLegacyCodexCliTimeoutMinutes } from "@/lib/codex-cli-timeout"
 import { migrateLegacyDefaultCodexCliModel } from "@/lib/codex-cli-model"
 import { CHAPTER_TARGET_CHARS_MAX, CHAPTER_TARGET_CHARS_MIN } from "@/lib/novel/deep-chapter-prompts"
 import {
-  isAiWorkflowMode,
+  parseStoredAiWorkflowMode,
   isOutlineWorkflowMode,
   resolveAiWorkflowMode,
   resolveOutlineWorkflowMode,
@@ -277,7 +277,7 @@ export async function saveAiWorkflowMode(mode: AiWorkflowMode): Promise<void> {
 export async function loadAiWorkflowMode(): Promise<AiWorkflowMode | null> {
   const store = await getStore()
   const saved = await store.get<unknown>(AI_WORKFLOW_MODE_KEY)
-  return isAiWorkflowMode(saved) ? saved : null
+  return parseStoredAiWorkflowMode(saved)
 }
 
 export async function saveAiWorkflowModeBeforeDiscuss(mode: AiWorkflowMode): Promise<void> {
@@ -288,7 +288,7 @@ export async function saveAiWorkflowModeBeforeDiscuss(mode: AiWorkflowMode): Pro
 export async function loadAiWorkflowModeBeforeDiscuss(): Promise<AiWorkflowMode | null> {
   const store = await getStore()
   const saved = await store.get<unknown>(AI_WORKFLOW_MODE_BEFORE_DISCUSS_KEY)
-  return isAiWorkflowMode(saved) ? saved : null
+  return parseStoredAiWorkflowMode(saved)
 }
 
 export async function saveOutlineWorkflowMode(mode: OutlineWorkflowMode): Promise<void> {

@@ -93,7 +93,7 @@ vi.mock("@/hooks/use-agent-config", () => ({
   useAgentConfig: (...args: unknown[]) => {
     agentConfigArgs.push(args)
     const systemPrompt = args[0] as string
-    return {
+    const agent = {
       config: {
         maxRounds: 3,
         tools: [],
@@ -106,6 +106,7 @@ vi.mock("@/hooks/use-agent-config", () => ({
       skillConfig: mockAgentSkillConfig,
       writingSkills: [],
     }
+    return { ...agent, forMode: () => agent }
   },
 }))
 
@@ -174,11 +175,7 @@ interface RenderChatPanelOptions {
   runStates?: ConversationRunStates
   agentSkillConfig?: typeof defaultAgentSkillConfig | null
   taskBreakpoint?: TaskBreakpoint | null
-  /**
-   * 会话执行模式。丁-3 的用例传 `"fast"`：快速模式不跑 novel pre-plugin 链
-   * （`shouldRunNovelPrePluginChain` 的第一项），用例不再依赖真实的上下文装配，
-   * 既快又不会因为磁盘 mock 的细节而变红。不传时保持 `"standard"`（原有行为）。
-   */
+  /** 会话执行模式，默认使用标准模式。 */
   aiWorkflowMode?: AiWorkflowMode
   aiWorkflowModeBeforeDiscuss?: AiWorkflowMode
 }

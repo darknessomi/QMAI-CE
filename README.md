@@ -33,6 +33,17 @@
 
 ![青幕书架](docs/screenshots/书架.jpg)
 
+## 四种章节写作模式
+
+| 模式 | 怎么写 | MCP 的 `workflowMode` |
+| --- | --- | --- |
+| 自主（Goal · 目标驱动） | 你定目标，模型自行安排步骤，按需查阅前文、调用工具。可以直接答疑、讨论或写稿。写完不自动审稿，跨章细节请另行核对。 | `autonomous` |
+| 标准 | 读取上下文，生成任务书和正文初稿后交稿。默认使用此模式。 | `standard` |
+| 严格 | 写完初稿后继续审稿、返修和复审。 | `strict` |
+| 共创 | 先给出几个故事走向，等你选定方向再写正文。 | `discuss` |
+
+通过 MCP 调用 `writing_conversation` 时，省略 `workflowMode` 就会沿用聊天框的选择。指定模式只影响本次调用。详见 [MCP 接入说明](#mcp)。
+
 ## 长篇写到后半，也接得住前文
 
 交出钥匙那一晚，他还叫「阿九」。几十章后再出场，人人都喊他「九叔」。当年钥匙究竟交到了谁手里？配置决策模型后，青幕用 SAG2 检索顺着人名与旧称翻回当初那几行正文，连同出处一并带进续写。即便回头修订旧章，引用的历史依据也严格限定在那一章之前、允许 AI 读取的定稿（以及上一章草稿正文）内。
@@ -99,6 +110,22 @@ xattr -dr com.apple.quarantine /Applications/QMaiWrite.app
 第一条命令会为青幕添加本机临时签名，第二条用于移除这个应用的下载隔离标记。
 
 </details>
+
+## MCP
+
+1. 打开青幕，在「设置 → 外部 Agent（MCP）」中开启服务端口。使用期间保持青幕运行。
+2. 点击「复制 MCP 配置」旁的「复制」，将配置导入 Agent 客户端。手动配置时，把 `qmai` 条目合并到客户端现有的 `mcpServers` 中。
+3. 如果客户端支持 Skill，可点击「复制 Skill 安装提示词」交给 Agent 安装，或用「导出 Skill」手动安装。重新连接后，让 Agent 查看当前打开的书，确认书名再开始写作。
+
+例如，让 Agent「用自主模式编写第 12 章，先留在对话里」。对应的 `writing_conversation` 参数如下。
+
+```json
+{"message":"编写第 12 章","workflowMode":"autonomous","background":true}
+```
+
+后台任务启动后，用返回的 `projectPath` 和 `runId` 调用 `get_writing_progress` 查询进度。生成完成后，正文保留在对话里。保存草稿、排版和提取记忆需要分别执行。
+
+旧脚本中的 `workflowMode` 值 `fast` 和 `simple` 需改为 `autonomous`。桌面端会自动读取旧偏好。完整工具参数和记忆维护步骤见 [qmai-mcp 使用说明](skills/qmai-mcp/SKILL.md)。
 
 ## 本地开发
 

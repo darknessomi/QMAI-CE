@@ -502,9 +502,12 @@ describe.each<Panel>(["chapter", "outline"])("独立 UI 测试版 %s 助手", (k
     await click(mode ?? null)
     const menu = document.querySelector('[data-ui-ai-menu="mode"]')
     expect(menu).not.toBeNull()
-    expect(menu?.querySelectorAll('[role="option"]')).toHaveLength(4)
+    const options = [...menu!.querySelectorAll('[role="option"]')]
+    expect(options.map(option => option.textContent?.slice(0, 2))).toEqual(["自主", "标准", "严格", "共创"])
+    expect(options[0].textContent).toContain("Goal · 目标驱动")
+    expect(options[0].textContent).toContain("你定目标，模型自行安排步骤")
     await click(menu?.querySelector('[role="option"]') ?? null)
-    expect(kind === "chapter" ? useWikiStore.getState().aiWorkflowMode : useWikiStore.getState().outlineWorkflowMode).toBe("fast")
+    expect(useWikiStore.getState().aiWorkflowMode).toBe("autonomous")
   })
 
   it("模式菜单在慢帧测量完成后仍可验证，不依赖固定 30ms 等待", async () => {

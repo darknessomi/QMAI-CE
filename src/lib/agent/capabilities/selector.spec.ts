@@ -46,36 +46,14 @@ describe("AI capability selector", () => {
     expect(JSON.stringify(capabilities)).not.toContain("private skill content")
   })
 
-  it("keeps fast writing mode to minimal read/context tools without selected skills", () => {
-    const outputSkill = normalizeUserSkill({
-      id: "output",
-      name: "Output Protocol",
-      kind: ["output"],
-      stages: ["output"],
-      modes: ["fast", "standard", "strict"],
-      content: "private output instructions",
-    })
+  it("自主模式不从工作流预选工具或技能", () => {
     const capabilities = buildAvailableCapabilities({
-      toolNames,
-      selectedSkills: [outputSkill],
+      toolNames: [...toolNames, "run_chapter_workflow"],
+      selectedSkills: [normalizeUserSkill({ id: "output", modes: ["autonomous"] })],
     })
-
-    const selected = selectCapabilities({
-      capabilities,
-      intent: "write_chapter",
-      mode: "fast",
-      userMessage: "write the next chapter",
-    })
-
-    expect(selected.map((item) => item.id)).toEqual(expect.arrayContaining([
-      "tool:read_chapter",
-      "tool:read_outline",
-      "tool:load_context",
-      "tool:trim_context",
-    ]))
-    expect(selected.map((item) => item.id)).not.toContain("skill:output")
-    expect(selected.some((item) => item.kind === "web_search")).toBe(false)
-    expect(JSON.stringify(selected)).not.toContain("private output instructions")
+    expect(selectCapabilities({
+      capabilities, intent: "write_chapter", mode: "autonomous", userMessage: "续写下一章",
+    })).toEqual([])
   })
 
   it("exposes web search in standard mode without a keyword or filename gate", () => {
@@ -93,13 +71,6 @@ describe("AI capability selector", () => {
       mode: "standard",
       userMessage: "please search the web for Huang Rong information first",
     })
-    const fastSearchWording = selectCapabilities({
-      capabilities,
-      intent: "write_chapter",
-      mode: "fast",
-      userMessage: "please search the web for the latest tropes",
-    })
-
     expect(plainWriting.map((item) => item.toolName)).toEqual(expect.arrayContaining([
       "web_search",
       "read_web_page",
@@ -107,10 +78,9 @@ describe("AI capability selector", () => {
     ]))
     expect(plainWriting).toContainEqual(expect.objectContaining({
       kind: "web_search",
-      reason: "non-fast mode leaves web search to the model",
+      reason: "workflow leaves web search to the model",
     }))
     expect(searchWording.some((item) => item.kind === "web_search")).toBe(true)
-    expect(fastSearchWording.some((item) => item.kind === "web_search")).toBe(false)
   })
 
   it("does not use character wording to turn web search on or off", () => {
@@ -139,7 +109,7 @@ describe("AI capability selector", () => {
     expect(explicitLookup.some((item) => item.kind === "web_search")).toBe(true)
   })
 
-  it("exposes web search for setting questions in standard mode and withholds it in fast mode", () => {
+  it("exposes web search for setting questions in standard mode", () => {
     const capabilities = buildBuiltInToolCapabilities(toolNames)
 
     const standard = selectCapabilities({
@@ -148,15 +118,7 @@ describe("AI capability selector", () => {
       mode: "standard",
       userMessage: "这个世界的魔法体系是什么",
     })
-    const fast = selectCapabilities({
-      capabilities,
-      intent: "setting_query",
-      mode: "fast",
-      userMessage: "搜索一下这个世界的魔法体系",
-    })
-
     expect(standard.some((item) => item.kind === "web_search")).toBe(true)
-    expect(fast.some((item) => item.kind === "web_search")).toBe(false)
   })
 
   it("selects chapter workflow tool for standard and strict chapter writing intents", () => {

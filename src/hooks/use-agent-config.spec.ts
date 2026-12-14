@@ -649,7 +649,7 @@ describe("useAgentConfig", () => {
     await view.cleanup()
   }, 15000)
 
-  it("uses the selected chat model for fast-mode conversation output instead of the default agent model", async () => {
+  it("uses the selected chat model for autonomous-mode conversation output instead of the default agent model", async () => {
     const providerConfigs: ProviderConfigs = {
       custom: {
         enabled: true,
@@ -667,7 +667,7 @@ describe("useAgentConfig", () => {
         novelConfig: { ...DEFAULT_NOVEL_CONFIG, defaultLlmModel: "custom/workflow-model" },
         providerConfigs,
         project: { path: "/tmp/project" } as WikiProject,
-        aiWorkflowMode: "fast",
+        aiWorkflowMode: "autonomous",
       },
       skillConfig: {
         version: 1,

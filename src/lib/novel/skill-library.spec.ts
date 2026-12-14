@@ -44,7 +44,7 @@ describe("generic skill library", () => {
       name: "综合去AI味",
       kind: ["style"],
       stages: ["rewrite", "output"],
-      modes: ["fast", "standard", "strict"],
+      modes: ["autonomous", "standard", "strict"],
       source: "built-in",
     })
   })
@@ -57,7 +57,7 @@ describe("generic skill library", () => {
         description: "",
         kind: ["output"],
         stages: ["output"],
-        modes: ["fast", "standard", "strict"],
+        modes: ["autonomous", "standard", "strict"],
         content: "只输出正文。",
         source: "built-in",
       }),
@@ -73,7 +73,7 @@ describe("generic skill library", () => {
       }),
     ]
 
-    expect(filterUserSkills(skills, { mode: "fast", stage: "output" }).map((skill) => skill.id)).toEqual(["s1"])
+    expect(filterUserSkills(skills, { mode: "autonomous", stage: "output" }).map((skill) => skill.id)).toEqual(["s1"])
     expect(filterUserSkills(skills, { mode: "strict", stage: "planning" }).map((skill) => skill.id)).toEqual(["s2"])
   })
 })

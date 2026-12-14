@@ -59,11 +59,19 @@ function normalizeWritingSkill(value: unknown): UserSkill | null {
   if (!isLinked) {
     if (typeof raw.content !== "string" || !raw.content.trim()) return null
   }
-  return normalizeUserSkill({
+  const skill = normalizeUserSkill({
     ...raw,
     source: raw.source === "built-in" ? "built-in" : raw.source === "linked" ? "linked" : "uploaded",
     content: typeof raw.content === "string" ? raw.content : "",
   })
+  // 旧项目会保存内置技能全文，只更新与旧版逐字一致的协议。
+  if (skill.source === "built-in" && skill.id === "builtin:output-protocol") {
+    const current = DEFAULT_BUILTIN_WRITING_SKILLS.find(item => item.id === skill.id)
+    if (current && skill.content === current.content.replace("（自主/标准/严格）", "（快速/标准/严格）")) {
+      skill.content = current.content
+    }
+  }
+  return skill
 }
 
 function mergeDefaultSkillCategories(categories: SkillCategory[]): SkillCategory[] {
@@ -507,5 +515,5 @@ export const WRITING_SKILL_STAGE_OPTIONS: SkillStage[] = [
   "output",
 ]
 
-export const WRITING_SKILL_MODE_OPTIONS: SkillMode[] = ["fast", "standard", "strict"]
+export const WRITING_SKILL_MODE_OPTIONS: SkillMode[] = ["autonomous", "standard", "strict"]
 

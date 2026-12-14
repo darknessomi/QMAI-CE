@@ -13,6 +13,7 @@ const CONTEXT_READ_TOOLS = new Set([
   "read_memory",
   "read_chat_history",
   "read_outline_history",
+  "read_writing_style",
   "search_chapters",
   "chapter_context",
   "chapter_previous_analysis",

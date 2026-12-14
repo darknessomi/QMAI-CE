@@ -78,9 +78,9 @@ describe("chat-panel agent reference integration", () => {
     expect(source).toContain("setReferenceTokensForConversation(drafts, targetConversationId")
   })
 
-  it("keeps fast-mode chapter replies limited to chapter body", () => {
-    expect(source).toContain("章节生成、续写或改写任务的最终回复必须只包含章节正文")
-    expect(source).toContain("不要输出读取说明、执行总结、完成目标表格、章节结构、后续建议")
+  it("autonomous mode uses the independent writing prompt", () => {
+    expect(source).toContain('options.aiWorkflowMode === "autonomous"')
+    expect(source).toContain("return autonomousWritingPrompt(")
   })
 
   it("tells the model the workflow delivers the chapter body itself", () => {
@@ -114,10 +114,12 @@ describe("chat-panel agent reference integration", () => {
     expect(source).toContain("startConversationRun(capturedConvId, runId)")
   })
 
-  it("uses three AI workflow modes instead of a single deep mode prompt", () => {
+  it("uses four AI workflow modes instead of a single deep mode prompt", () => {
     expect(source).toContain("aiWorkflowMode")
     expect(source).toContain("setAiWorkflowMode")
-    expect(source).toContain("快速模式")
+    expect(source).toContain('label: "自主"')
+    expect(source).not.toContain('mode: "fast"')
+    expect(source).not.toContain('mode: "simple"')
     expect(source).toContain("标准模式")
     expect(source).toContain("严格模式")
     expect(source).toContain('label: "标准"')
@@ -126,10 +128,10 @@ describe("chat-panel agent reference integration", () => {
   })
 
   it("shows route descriptions in the workflow mode menu", () => {
-    expect(source).toContain("description: \"普通对话")
+    expect(source).toContain("description: \"Goal · 目标驱动")
     expect(source).toContain("description: \"轻量直出")
     expect(source).toContain("description: \"完整质检")
-    expect(source).toContain("快速模式像普通对话一样直接出结果")
+    expect(source).toContain("你定目标，模型自行安排步骤")
     expect(source).toContain("读取上下文、生成任务书和正文初稿后直接完成")
     expect(source).toContain("读取更完整上下文，执行审稿、返修、复审、按需局部修改和计划验收。")
     expect(source).not.toContain("读取更完整上下文，执行审稿、返修、复审、按需局部修改和计划验收。会联网搜索。")
@@ -147,11 +149,7 @@ describe("chat-panel agent reference integration", () => {
     expect(source).toContain("prePluginResult?.selectedSkills")
   })
 
-  it("makes fast mode behave like ordinary chat without automatic skill or review loop", () => {
-    expect(source).toContain("快速模式：像普通对话一样直接出结果")
-    expect(source).toContain("不自动启用 Skill")
-    expect(source).toContain("不走多任务写作循环")
-    expect(source).toContain("不分析剧情走向")
+  it("keeps standard mode on the lightweight workflow", () => {
     expect(source).toContain("标准模式：读取上下文，生成任务书和正文初稿后直接完成，不做正文后审核。")
   })
 
@@ -173,7 +171,7 @@ describe("chat-panel agent reference integration", () => {
     expect(source).toContain("aiWorkflowMode,")
   })
 
-  it("injects requiredToolsOnce for non-fast chapter writing via resolveRequiredToolsOnce", () => {
+  it("injects requiredToolsOnce for standard and strict chapter writing via resolveRequiredToolsOnce", () => {
     expect(source).toContain('} from "@/lib/agent/required-tools-gate"')
     expect(source).toContain("resolveRequiredToolsOnce,")
     expect(source).toContain("resolveRequiredToolsOnce({")

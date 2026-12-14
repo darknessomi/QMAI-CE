@@ -92,7 +92,7 @@ describe("writing settings still reach runtime", () => {
 
   it("honors prior-chapter analysis in standard and strict modes, not only the old deep-only gate", () => {
     expect(novelSection).toContain("deepPreviousChaptersAnalysis")
-    expect(deepChapter).toContain("workflowProfile.mode !== \"fast\"")
+    expect(deepChapter).not.toContain('workflowProfile.mode !== "fast"')
     expect(deepChapter).toContain("novelConfig.deepPreviousChaptersAnalysis")
     expect(deepChapter).not.toContain("runPreviousChaptersAnalysis")
   })
@@ -104,7 +104,7 @@ describe("writing settings still reach runtime", () => {
     expect(zhI18n).toContain("writingWebSearchEnabled")
     expect(zhI18n).toContain("writingWebSearchEnabled")
     expect(deepChapter).toContain("novelConfig.writingWebSearchEnabled")
-    expect(deepChapter).toContain("workflowProfile.mode !== \"fast\" && novelConfig.writingWebSearchEnabled")
+    expect(deepChapter).toContain("if (novelConfig.writingWebSearchEnabled)")
     expect(deepChapter).not.toContain("workflowProfile.mode === \"strict\"")
     expect(chatPanel).toContain("writingWebSearchEnabled")
   })

@@ -9,6 +9,7 @@ import { classifyTaskIntent } from "@/lib/novel/task-intent-classifier"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
 import { createTempProject, realFs, writeFileRaw } from "@/test-helpers/fs-temp"
 import { runWritingConversation } from "./writing-conversation"
+import { writingProgressStore } from "./writing-progress"
 import { loadChatHistory } from "@/lib/persist"
 
 vi.mock("@/commands/fs", async original => ({
@@ -88,6 +89,182 @@ async function writeViaMcp() {
 }
 
 describe("MCP 写作实际组包与模型输入", () => {
+  it("自主模式由同一个写作模型按需加载和裁剪资料，直接交稿", async () => {
+    setupModel(true)
+    const { providerConfigs, novelConfig } = useWikiStore.getState()
+    useWikiStore.setState({
+      aiWorkflowMode: "autonomous", novelConfig: { ...novelConfig, defaultLlmModel: "custom/planner" },
+      providerConfigs: {
+        custom: { ...providerConfigs.custom, savedModels: [
+          ...providerConfigs.custom.savedModels!, { id: "planner", model: "planner", name: "Planner", createdAt: 2 },
+        ] },
+      },
+    })
+    vi.mocked(classifyTaskIntent).mockClear()
+    const draft = "# 第5章 码头\n渡船靠岸了。"
+    const run = vi.spyOn(AgentRunner.prototype, "run")
+    vi.mocked(streamChat)
+      .mockImplementationOnce(async (_config, _messages, cb) => {
+        cb.onToolCallDelta?.({ index: 0, id: "load", name: "load_context", arguments: "{}" })
+        cb.onDone()
+      })
+      .mockImplementationOnce(async (_config, _messages, cb) => {
+        cb.onToolCallDelta?.({ index: 0, id: "trim", name: "trim_context", arguments: '{"tokenBudget":3000}' })
+        cb.onDone()
+      })
+      .mockImplementationOnce(async (_config, _messages, cb) => {
+        cb.onToken(draft)
+        cb.onDone()
+      })
+    await writeViaMcp()
+    expect(run).toHaveBeenCalledOnce()
+    expect(classifyTaskIntent).not.toHaveBeenCalled()
+    const [config, registry] = run.mock.calls[0]!
+    expect(config.requiredToolsOnce).toBeUndefined()
+    expect(config.tools).toEqual(registry.list())
+    for (const name of ["run_chapter_workflow", "write_chapter", "write_memory", "write_outline_node", "route_task"]) {
+      expect(registry.has(name)).toBe(false)
+      expect(config.systemPrompt).not.toContain(name)
+    }
+    for (const tool of config.tools) expect(config.systemPrompt).toContain(tool.name)
+    expect(config.systemPrompt).toContain("任务书")
+    const calls = vi.mocked(streamChat).mock.calls
+    expect(calls.map(([model]) => model.model)).toEqual(["writer", "writer", "writer"])
+    expect(JSON.stringify(calls[0][1])).not.toContain(quote)
+    expect(JSON.stringify(calls[1][1])).toContain(quote)
+    expect(JSON.stringify(calls[2][1].at(-1))).toContain(quote)
+    expect(searchCalls()).toHaveLength(1)
+    const history = await loadChatHistory(book.path)
+    expect(history.messages.at(-1)?.content).toBe(draft)
+    expect(history.messages.at(-1)?.agentStages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "prepare_agent_context", title: "准备写作模型上下文" }),
+      expect.objectContaining({ id: "agent_dispatch", title: "等待写作模型响应" }),
+    ]))
+  })
+
+  it("自主写作在最后一次本地搜索和首个正文片段之间报告正文阶段", async () => {
+    setupModel(true)
+    const start = vi.spyOn(writingProgressStore, "start")
+    vi.mocked(streamChat)
+      .mockImplementationOnce(async (_, _messages, cb) => {
+        cb.onToolCallDelta?.({ index: 0, id: "local", name: "search_chapters", arguments: '{"keyword":"渡船"}' })
+        cb.onDone()
+      })
+      .mockImplementationOnce(async (_, _messages, cb) => {
+        const progress = await writingProgressStore.get(start.mock.calls[0][0])
+        expect(progress.currentStage).toMatchObject({ title: "正在写正文", status: "running" })
+        expect(progress.stages).not.toContainEqual(expect.objectContaining({ id: "external_search" }))
+        expect(progress.tools[0]).toMatchObject({ name: "search_chapters", status: "done" })
+        expect(JSON.stringify(progress)).not.toContain("渡船")
+        cb.onToken("# 第5章 码头\n渡船靠岸。")
+        cb.onDone()
+      })
+    await runWritingConversation({ projectPath: book.path, message: "编写第 5 章正文", workflowMode: "autonomous" })
+    const progress = await writingProgressStore.get(start.mock.calls[0][0])
+    expect(progress.status).toBe("completed")
+    expect(progress.currentStage).toMatchObject({ id: "autonomous_draft", status: "done" })
+    const history = await loadChatHistory(book.path)
+    expect(history.messages.at(-1)?.agentStages?.at(-1)).toMatchObject({ id: "autonomous_draft", status: "done" })
+  })
+
+  it("自主模式把多处原文、章纲差异和长台账中段送到写作模型，文件记录保持原样", async () => {
+    setupModel(true)
+    const overlay = "# 第5章 码头\n北港合同第二批货物被扣，船长林青到场。"
+    const ledger = "无关条目\n".repeat(2500) + "| 03-01／5 | 北港合同第三批货物被扣 |\n" + "其他条目\n".repeat(2500)
+    await writeFileRaw(chapter, sourceText("# 第1章 林青\n林青出门了。\n" + "下着雨。".repeat(2800) + "\n林青是渡船的船长。"))
+    await writeFileRaw(book.path + "/wiki/outlines/章纲/第5章.md", overlay)
+    await writeFileRaw(book.path + "/wiki/outlines/材料/台账.md", ledger)
+    await writeFileRaw(book.path + "/wiki/outlines/材料/禁读.md", "---\nai_exclude: true\n---\n第5章北港合同第四批秘密交割。")
+    const calls = [
+      ["read_outline", { path: "章纲/第5章.md" }],
+      ["read_outline", { path: "材料/台账.md", keyword: "北港" }],
+      ["read_outline", { path: "材料/禁读.md", keyword: "北港" }],
+      ["search_chapters", { keyword: "林青", evidenceOnly: true, toChapter: 4 }],
+      ["read_chapter", { path: chapter, keyword: "船长" }],
+    ] as const
+    const draft = "# 第5章 码头\n船长林青拿到第三批货物的清单。"
+    vi.mocked(streamChat).mockImplementationOnce(async (_, _messages, cb) => {
+      calls.forEach(([name, params], index) => cb.onToolCallDelta?.({
+        index, id: `read-${index}`, name, arguments: JSON.stringify(params),
+      }))
+      cb.onDone()
+    }).mockImplementationOnce(async (_, _messages, cb) => {
+      cb.onToken(draft)
+      cb.onDone()
+    })
+    await runWritingConversation({ projectPath: book.path, message: "编写第 5 章正文", workflowMode: "autonomous" })
+    expect(vi.mocked(streamChat)).toHaveBeenCalledTimes(2)
+    const messages = vi.mocked(streamChat).mock.calls[1][1]
+    const results = messages.filter(m => m.role === "tool").map(m => m.content)
+    expect(results[1]).toContain("「第二批」与「第三批」")
+    expect(results[1]).toContain("第2501行命中")
+    expect(results[1]).not.toContain("无关条目".repeat(200))
+    expect(results[2]).toContain("不得读取")
+    expect(results[3]).toContain("林青出门了")
+    expect(results[3]).toContain("林青是渡船的船长")
+    expect(results[4]).toContain("林青是渡船的船长")
+    expect(JSON.stringify(messages)).not.toContain("第四批秘密交割")
+    expect(JSON.stringify(messages)).toContain("正史和此前定稿正文")
+    const reply = (await loadChatHistory(book.path)).messages.at(-1)
+    expect(reply?.agentToolCalls?.[1].result).toBe(ledger)
+    expect(reply?.content).toBe(draft)
+  })
+
+  it("自主模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {
+    setupModel(true)
+    vi.mocked(classifyTaskIntent).mockClear()
+    vi.mocked(streamChat).mockImplementationOnce(async (_, _messages, cb) => {
+      cb.onToken("可以让主角先试探对方。")
+      cb.onDone()
+    })
+    await runWritingConversation({ projectPath: book.path, message: "讨论一下主角如何应对？", workflowMode: "autonomous" })
+    expect(vi.mocked(streamChat)).toHaveBeenCalledOnce()
+    expect(classifyTaskIntent).not.toHaveBeenCalled()
+    expect(searchCalls()).toHaveLength(0)
+    expect((await loadChatHistory(book.path)).messages.at(-1)?.content).toBe("可以让主角先试探对方。")
+  })
+
+  it("自主模式在工具不可用时由写作模型按现有资料直接作答", async () => {
+    setupModel(false)
+    useWikiStore.setState({ aiWorkflowMode: "autonomous" })
+    vi.mocked(classifyTaskIntent).mockClear()
+    const run = vi.spyOn(AgentRunner.prototype, "run")
+    await writeViaMcp()
+    const [config, registry] = run.mock.calls[0]!
+    expect(config.systemPrompt).toContain("本轮工具不可用")
+    expect(config.systemPrompt).toContain(quote)
+    expect(config.systemPrompt).not.toContain("run_chapter_workflow")
+    expect(registry.list()).toEqual([])
+    expect(classifyTaskIntent).not.toHaveBeenCalled()
+    expect(vi.mocked(streamChat).mock.calls.map(([model]) => model.model)).toEqual(["o1"])
+  })
+
+  it("自主模式可选工具与本轮权限一致，无法读取禁读章节或更改项目", async () => {
+    setupModel(true)
+    useWikiStore.setState({ aiWorkflowMode: "autonomous" })
+    await writeFileRaw(chapter, sourceText(quote).replace("chapter_number:", "ai_exclude: true\nchapter_number:"))
+    await writeFileRaw(book.path + "/.qmai/outline-chats.json", JSON.stringify({
+      conversations: [{ id: "directions", title: "剧情走向", messages: [{ role: "user", content: "船长失踪" }] }],
+    }))
+    const run = vi.spyOn(AgentRunner.prototype, "run")
+    await writeViaMcp()
+    const [config, registry] = run.mock.calls[0]!
+    for (const name of [
+      "read_chapter", "read_outline", "read_memory", "read_chat_history", "read_outline_history",
+      "list_chapters", "list_outlines", "list_memories", "search_chapters", "apply_skill",
+      "load_context", "trim_context", "read_writing_style", "web_search", "read_web_page", "summarize_search_results",
+    ]) {
+      expect(registry.has(name), name).toBe(true)
+      expect(config.systemPrompt).toContain(name)
+    }
+    expect(registry.listByCategory("write")).toEqual([])
+    expect(await registry.get("read_chapter")!.execute({ path: chapter })).not.toContain(quote)
+    expect(await registry.get("search_chapters")!.execute({ keyword: "渡船" })).not.toContain(quote)
+    expect(await registry.get("trim_context")!.execute({ tokenBudget: 1000 })).toContain("还没有加载")
+    expect(await registry.get("read_outline_history")!.execute({})).toContain("剧情走向")
+    expect(await registry.get("read_outline_history")!.execute({ conversationId: "directions" })).toContain("船长失踪")
+  })
+
   it("无工具模型直接收到带路径、行号的前章引用", async () => {
     setupModel(false)
     const classifier = await vi.importActual<typeof import("@/lib/novel/task-intent-classifier")>("@/lib/novel/task-intent-classifier")

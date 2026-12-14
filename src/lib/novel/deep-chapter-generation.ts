@@ -338,21 +338,8 @@ interface ChapterWorkflowProfile {
 function resolveChapterWorkflowProfile(
   mode: AiWorkflowMode | undefined,
 ): ChapterWorkflowProfile {
-  // 共创（discuss）讨论轮不产出正文；若误入生成链路，按标准档兜底，
-  // 避免落到默认的严格档触发完整多任务写作循环。
-  const resolvedMode = mode === "discuss" ? "standard" : (mode ?? "strict");
-  if (resolvedMode === "fast") {
-    return {
-      mode: "fast",
-      runExecutionContractBuild: false,
-      runAiReview: false,
-      allowFinalIssueFix: false,
-      runPostRevisionReview: false,
-      runPostDraftPlanAudits: false,
-      completionTitle: "完成快速写作",
-      completionResultPrefix: "快速模式写作完成",
-    };
-  }
+  // 自主及共创不走章节工作流，误入时沿用标准档兜底。
+  const resolvedMode = mode === "discuss" || mode === "autonomous" ? "standard" : (mode ?? "strict");
   if (resolvedMode === "standard") {
     return {
       mode: "standard",
@@ -378,7 +365,6 @@ function resolveChapterWorkflowProfile(
 }
 
 function workflowModeLabel(profile: ChapterWorkflowProfile): string {
-  if (profile.mode === "fast") return "快速模式";
   if (profile.mode === "standard") return "标准模式";
   if (profile.mode === "discuss") return "共创模式";
   return "严格模式";
@@ -699,11 +685,10 @@ export async function runDeepChapterGeneration(
     );
   }
 
-  // 阶段0：前情分析。快速模式始终跳过；标准/严格模式跟随写作设置。
+  // 阶段0：前情分析。标准/严格模式跟随写作设置。
   // 记忆库的近期摘要与上一章结尾仍会注入。
   let previousChaptersAnalysis = "";
   if (
-    workflowProfile.mode !== "fast" &&
     input.chapterNumber &&
     input.chapterNumber > 1 &&
     !resumeCheckpoint &&
@@ -805,7 +790,7 @@ export async function runDeepChapterGeneration(
     });
   }
 
-  if (workflowProfile.mode !== "fast" && novelConfig.writingWebSearchEnabled) {
+  if (novelConfig.writingWebSearchEnabled) {
     contextPack = await maybeInjectWritingEntityWebSearch({
       input, deps, contextPack, previousChaptersAnalysis, planBlueprint,
       workflowConfig, callbacks, signal,
@@ -1256,13 +1241,10 @@ export async function runDeepChapterGeneration(
 
   if (!workflowProfile.runPostDraftPlanAudits) {
     const finalContent = draftContent;
-    const isFastMode = workflowProfile.mode === "fast";
     callbacks.onThinking?.(
       formatStageThinking(
-        isFastMode ? "阶段4：快速完成" : "阶段4：标准完成",
-        isFastMode
-          ? "快速模式已完成任务书与正文初稿生成，直接采用正文初稿作为最终正文。"
-          : "标准模式已完成任务书与正文初稿生成，直接采用正文初稿作为最终正文。",
+        "阶段4：标准完成",
+        "标准模式已完成任务书与正文初稿生成，直接采用正文初稿作为最终正文。",
       ),
     );
     emitDeepChapterActivity(callbacks, {
@@ -1313,7 +1295,7 @@ export async function runDeepChapterGeneration(
     "校验与修正",
     "检查正文完整性、剧情连续性、人物一致性和阻断问题。",
   );
-  // 审稿由工作流模式决定：严格模式始终审稿，快速/标准模式跳过。
+  // 审稿由工作流模式决定：严格模式始终审稿，标准模式跳过。
   const shouldRunAiReview = workflowProfile.runAiReview;
   if (!hasCheckpointReview(resumeCheckpoint)) {
     if (!shouldRunAiReview) {

@@ -274,9 +274,9 @@ export interface NovelConfig {
   searchTopK: number
   /** 单章目标字数（按去除空白后的字符数计），章节生成提示词和扩写阈值都按它推算。 */
   chapterTargetChars: number
-  /** 前情分析：读取并 LLM 分析前几章完整正文。快速模式始终跳过；标准/严格模式跟随此开关。关闭时记忆库的近期摘要与上一章结尾仍会注入（默认关）。 */
+  /** 前情分析：读取并 LLM 分析前几章完整正文。标准和严格模式跟随此开关，自主模式按需查阅前文。关闭时记忆库的近期摘要与上一章结尾仍会注入（默认关）。 */
   deepPreviousChaptersAnalysis: boolean
-  /** 章节写作联网补搜：本地缺实体时自动联网。快速模式始终跳过；标准/严格模式跟随此开关。需先配置网页搜索源（默认开）。 */
+  /** 章节写作联网补搜：本地缺实体时自动联网。自主模式按此开关提供联网工具，标准和严格模式按此开关自动补搜。需先配置网页搜索源（默认开）。 */
   writingWebSearchEnabled: boolean
   /** 审稿（含六维审查）使用的 reasoning 档位。下调可省审稿推理 Token，但连贯性把关会变弱（默认 high）。 */
   reviewReasoningEffort: "low" | "medium" | "high"

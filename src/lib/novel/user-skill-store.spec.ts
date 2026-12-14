@@ -92,6 +92,23 @@ describe("写作技能导入、分类和链接", () => {
     expect(removed.skills[0]).toMatchObject({ id: "skill:1", categoryId: "", content: "保留事件因果" })
   })
 
+  it("旧技能的两种写作模式合并为自主，保留其他适用模式", () => {
+    const config = normalizeUserSkillConfig({ skills: [
+      { id: "legacy", name: "叙事", content: "保持视角一致", modes: ["fast", "simple", "strict"] },
+    ] })
+    expect(config.skills[0].modes).toEqual(["autonomous", "strict"])
+  })
+
+  it("只更新原版内置正文输出协议中的旧模式名称", () => {
+    const protocol = DEFAULT_BUILTIN_WRITING_SKILLS.find(skill => skill.id === "builtin:output-protocol")!
+    const legacy = protocol.content.replace("（自主/标准/严格）", "（快速/标准/严格）")
+    const load = (content: string) => normalizeUserSkillConfig({ skills: [{ ...protocol, content }] }).skills[0]
+    expect(legacy).not.toBe(protocol.content)
+    expect(load(legacy).content).toBe(protocol.content)
+    const custom = legacy + "\n保留我的写作约定。"
+    expect(load(custom).content).toBe(custom)
+  })
+
   it("链接目录只附加可读的 Markdown 文档，失效链接返回空正文", async () => {
     const config = normalizeUserSkillConfig({ skills: [
       { id: "linked-folder", name: "连贯性", source: "linked", linkedPath: "/skills/continuity" },

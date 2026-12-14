@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { createWritingProgressStore, summarizeWritingError, type WritingProgressIo } from "./writing-progress"
 import type { AgentActivityEvent, AgentToolEvent } from "@/lib/agent/types"
+import { createStageStartedEvent } from "@/lib/agent/activity-trace"
 
 function fixture() {
   const files = new Map<string, string>()
@@ -25,6 +26,31 @@ const tool = (type: AgentToolEvent["type"], extra: Partial<AgentToolEvent> = {})
 afterEach(() => vi.useRealTimers())
 
 describe("writing progress snapshots", () => {
+  it.each([
+    ["准备写作模型上下文", "等待写作模型响应"],
+    ["准备主 Agent 上下文", "等待主 Agent 响应"],
+  ])("实时进度和保存的阶段标题一致（%s）", async (prepare, wait) => {
+    const { store, input, files } = fixture()
+    const run = await store.start(input)
+    run.activity(createStageStartedEvent({ stageId: "prepare_agent_context", title: prepare, summary: "" }))
+    expect(run.snapshot().currentStage?.title).toBe(prepare)
+    run.activity(createStageStartedEvent({ stageId: "agent_dispatch", title: wait, summary: "" }))
+    expect(run.snapshot().currentStage?.title).toBe(wait)
+    run.activity(activity("agent_dispatch", "stage_output"))
+    await run.finish("completed")
+    const saved = files.get(run.snapshot().progressPath)!
+    expect(JSON.parse(saved).stages.slice(1)).toMatchObject([{ title: prepare }, { title: wait }])
+    expect(saved).not.toContain("秘密")
+  })
+
+  it("自主模式直接收到工具降级事件时仍显示写作模型", async () => {
+    const { store, input } = fixture()
+    const run = await store.start(input)
+    run.activity({ ...activity("agent_dispatch", "stage_output"), id: "autonomous:tools_unavailable" })
+    await run.finish("completed")
+    expect(run.snapshot().currentStage?.title).toBe("等待写作模型响应")
+  })
+
   it("projects real stages and nested tools without storing content or reasoning", async () => {
     const { store, input, files } = fixture()
     const run = await store.start(input)

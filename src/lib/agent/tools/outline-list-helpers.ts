@@ -131,6 +131,7 @@ export async function listOutlineEntries(
 export function buildOutlineListToolResult(
   entries: OutlineListEntry[],
   targetChapterNumber?: number,
+  autonomous = false,
 ): string {
   if (entries.length === 0) {
     return "可用大纲列表:\n（空）"
@@ -139,6 +140,12 @@ export function buildOutlineListToolResult(
   const lines = [
     "可用大纲列表:",
     ...entries.map((entry, index) => formatOutlineListLine(entry, index)),
+  ]
+  if (autonomous) {
+    if (targetChapterNumber) lines.push(`目标章号：第 ${targetChapterNumber} 章。`)
+    return lines.join("\n")
+  }
+  lines.push(
     "",
     "说明：优先按文件夹（folder）分流；无标准文件夹时再参考旧 frontmatter 的 type / outline_type。",
     "- 大纲：索引/总纲入口，用来发现规则与卷纲入口；通常不是本章剧情细纲。",
@@ -149,7 +156,7 @@ export function buildOutlineListToolResult(
     "- 材料：本章或本卷的辅助资料，不是章纲。和大纲一样只先列出路径。需要时 read_outline 读正文，再判断本章用不用。不要按文件名、章号或章号区间机械选定，也不要按文件夹整夹 read_outline。",
     "- 旧兼容：overview≈大纲，concept≈设定，outline≈卷纲/章纲（视 outline_type）。",
     "不要只凭文件名选择；不要跳过 大纲/设定（或旧 overview/concept）只读一份卷纲。",
-  ]
+  )
 
   if (typeof targetChapterNumber === "number" && targetChapterNumber > 0) {
     lines.push(

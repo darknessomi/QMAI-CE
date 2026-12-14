@@ -65,7 +65,7 @@ describe("ChatPanel mount 基础设施", () => {
       return { finalText: generated, roundsUsed: 1, toolCalls: [] }
     })
     const view = await renderChatPanel({
-      activeConversationId: "continue", aiWorkflowMode: "fast",
+      activeConversationId: "continue", aiWorkflowMode: "autonomous",
       messages: [
         { id: "initial", role: "user", content: "继续渡口故事", timestamp: 1, conversationId: "continue" },
         { id: "partial", role: "assistant", content: partial, timestamp: 2, conversationId: "continue" },
@@ -120,7 +120,7 @@ describe("ChatPanel mount 基础设施", () => {
     })
     const view = await renderChatPanel({
       activeConversationId: active,
-      aiWorkflowMode: "fast",
+      aiWorkflowMode: "autonomous",
       conversations: [conversation(active, "章节会话", 100), conversation(other, "独立会话", 200)],
       messages: [
         existing("old-prompt", "user", "先讨论渡船规则"),
@@ -174,7 +174,7 @@ describe("ChatPanel mount 基础设施", () => {
       return { finalText, toolCalls: [], roundsUsed: 1 }
     })
     const view = await renderChatPanel({
-      activeConversationId: "discuss-chat", aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "fast",
+      activeConversationId: "discuss-chat", aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "autonomous",
       messages: [{
         id: "old-directions", role: "assistant", content: "这些是本章可行的走向。", timestamp: 1,
         conversationId: "discuss-chat", chapterDiscussProtocol: protocol,
@@ -470,7 +470,6 @@ describe("ChatPanel mount 基础设施", () => {
   })
 
   it.todo("PrePlugin 链触发：发送消息后 pipeline 执行")
-  it.todo("快速模式直接生成正文")
   it.todo("Stage D 自检：章节写完后 PostWriteCheck 写入 trace")
   it.todo("Stage D 降级：无模型时降级到规则检查")
   it.todo("断点保存：失败时记录调试信息但不自动弹窗")
@@ -625,7 +624,7 @@ describe("ChatPanel 的「文风写作」产出端", () => {
  * 下游那半程（getter → 生成输入、以及真的进了提示词）由
  * `run-chapter-workflow.spec.ts` 与 `writing-style-override.spec.ts` 钉住。
  *
- * 用例统一用 `aiWorkflowMode: "fast"`：跳过 novel pre-plugin 链，
+ * 用例统一用 `aiWorkflowMode: "autonomous"`：跳过 novel pre-plugin 链，
  * 让每个用例只依赖被测的那条通道（快且不依赖磁盘 mock 的细节）。
  */
 describe("ChatPanel 的「@ 引用文风」消费端（丁-3）", () => {
@@ -752,7 +751,7 @@ describe("ChatPanel 的「@ 引用文风」消费端（丁-3）", () => {
   async function renderPanel() {
     vi.mocked(readFile).mockImplementation(async (path: string) =>
       path.includes("writing-style.json") ? styleStore : "")
-    activeView = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "fast" })
+    activeView = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "autonomous" })
     await flushEffects()
     await flushEffects()
     return activeView
@@ -890,7 +889,7 @@ describe("章节区投递的事件细纲请求（pendingComposerSend）", () => 
         displayText: "请为第 4 章生成事件细纲（6 个事件 · 目标 3000 字）",
       },
     })
-    const { container, unmount } = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "fast" })
+    const { container, unmount } = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "autonomous" })
     await flushEffects()
     await flushEffects()
 

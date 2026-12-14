@@ -53,6 +53,7 @@ describe("createRunChapterWorkflowTool", () => {
 
     expect(tool.name).toBe("run_chapter_workflow")
     expect(tool.category).toBe("action")
+    expect(tool.parameters.workflowMode.enum).toEqual(["standard", "strict"])
     expect(tool.permission).toBe("auto")
     expect(tool.buildRequiredToolFallbackParams?.({ taskGoal: "生成第3章" })).toEqual({
       userRequest: "生成第3章",

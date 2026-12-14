@@ -65,13 +65,13 @@ describe("outline-find-protocol", () => {
 })
 
 
-describe("快速写作定位协议缓存分离", () => {
-  it("仅移动定位协议，保留其后快速模式和权限要求", () => {
-    const make = (chapter: number) => `固定软件规则\n${buildOutlineFindProtocol(chapter)}\n快速模式仍只输出正文。\n禁止未确认写入。`
+describe("章节写作定位协议缓存分离", () => {
+  it("仅移动定位协议，保留其后的正文和权限要求", () => {
+    const make = (chapter: number) => `固定软件规则\n${buildOutlineFindProtocol(chapter)}\n交稿时只输出正文。\n禁止未确认写入。`
     const first = splitOutlineFindProtocolForCache(make(1), 1)
     const second = splitOutlineFindProtocolForCache(make(2), 2)
     expect(first.stableRules).toBe(second.stableRules)
-    expect(first.stableRules).toContain("快速模式仍只输出正文")
+    expect(first.stableRules).toContain("交稿时只输出正文")
     expect(first.stableRules).toContain("禁止未确认写入")
     expect(first.stableRules).not.toContain("本次写作目标")
     expect(first.dynamicRules).toBe(buildOutlineFindProtocol(1))

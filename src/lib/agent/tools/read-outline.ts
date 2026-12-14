@@ -1,5 +1,6 @@
 import type { Tool } from "../types"
 import { readMarkdownResource, type ReadTextFile } from "./read-markdown-resource"
+import { isAiExcludedContent } from "@/lib/novel/ai-exclude"
 import { listDirectory, readFile } from "@/commands/fs"
 
 function deriveProjectPathFromOutlinesDir(outlinesDir: string): string | null {
@@ -39,7 +40,7 @@ async function readOutlineSnapshots(
   for (const file of files) {
     try {
       const content = await readTextFile(file.path)
-      if (content.trim()) {
+      if (content.trim() && !isAiExcludedContent(content)) {
         sections.push(`## ${file.name}\n\n${content}`)
       }
     } catch {

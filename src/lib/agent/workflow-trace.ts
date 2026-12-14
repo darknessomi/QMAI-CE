@@ -60,6 +60,7 @@ const READ_TOOLS = new Set([
   "read_memory",
   "read_chat_history",
   "read_outline_history",
+  "read_writing_style",
   "search_chapters",
   "web_search",
   "read_web_page",
@@ -213,6 +214,8 @@ function describeReadWebPageCall(call: WorkflowToolCall): string {
 
 export function getWorkflowToolDescription(call: WorkflowToolCall): string {
   switch (call.name) {
+    case "read_writing_style":
+      return "查询文风预设"
     case "read_chapter": {
       const target = getStringParam(call.params, "name", "title", "path")
       return target ? `读取章节《${getPathLabel(target)}》` : "读取章节"

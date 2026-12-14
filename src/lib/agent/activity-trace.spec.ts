@@ -137,15 +137,15 @@ describe("activity trace", () => {
   it("settles leftover running stages when an agent session finishes", () => {
     const stages: AgentStageTrace[] = [
       {
-        id: "external_search",
-        title: "外部检索",
+        id: "read_context",
+        title: "读取上下文",
         status: "running",
         summary: "keyword: 兄弟",
         startedAt: 100,
         events: [{
           id: "search-1",
-          stageId: "external_search",
-          kind: "web_search",
+          stageId: "read_context",
+          kind: "read_source",
           title: "调用完成：search_chapters",
           content: "已搜索 18 个章节文件。",
           timestamp: 150,
@@ -284,7 +284,7 @@ describe("activity trace", () => {
         id: "task_understanding",
         title: "任务理解",
         status: "done",
-        summary: "快速模式（普通对话）",
+        summary: "自主模式（自主写作）",
         events: [
           {
             id: "route-1",
@@ -390,6 +390,15 @@ describe("activity trace", () => {
       "final_output",
     ])
     expect(getDefaultOpenAgentStageId(stages)).toBe("final_polish")
+  })
+
+  it("将章节搜索归入本地上下文，不生成网页来源", () => {
+    const event = activityEventFromToolEvent({
+      type: "result", name: "search_chapters", callId: "local",
+      params: { keyword: "江水" }, result: "已搜索 18 个章节文件。", timestamp: 200,
+    })
+    expect(event).toMatchObject({ stageId: "read_context", kind: "read_source" })
+    expect(event.sourceRefs).toBeUndefined()
   })
 
   it("places read_web_page and web_search on the external_search stage", () => {

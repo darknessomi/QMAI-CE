@@ -74,7 +74,7 @@ it.each([true, false])("从实际聊天面板发起%s模式请求，主模型收
     vi.mocked(classifyTaskIntent).mockImplementationOnce(classifier.classifyTaskIntent)
   }
   const model = vi.spyOn(AgentRunner.prototype, "run").mockResolvedValue({ finalText: "已完成", toolCalls: [], roundsUsed: 1 })
-  const view = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "fast" })
+  const view = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "standard" })
   try {
     await sendFromPanel(view.container, novel ? "续写第 5 章，交代渡船停靠哪里" : "渡船停靠哪里？")
     await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1))
@@ -103,7 +103,7 @@ it.each(["上下文中控", "降级上下文"])("正典过长时停止写作并�
     return { finalText: "修正后的正文", toolCalls: [], roundsUsed: 1 }
   })
   const id = "canon-overflow"
-  const view = await renderChatPanel({ activeConversationId: id, aiWorkflowMode: "fast" })
+  const view = await renderChatPanel({ activeConversationId: id, aiWorkflowMode: "standard" })
   try {
     await sendFromPanel(view.container, "续写第 5 章，按原作设定描写渡船。")
     expect(prepare).toHaveBeenCalledOnce()
@@ -149,7 +149,7 @@ it("正文完成后，迟到的规则自检写入原会话，草稿校验使用�
   const originalConversation = "post-write-source"
   const otherConversation = "post-write-other"
   const view = await renderChatPanel({
-    activeConversationId: originalConversation, aiWorkflowMode: "fast",
+    activeConversationId: originalConversation, aiWorkflowMode: "standard",
     conversations: [originalConversation, otherConversation].map(id => ({
       id, title: id, createdAt: 100, updatedAt: 100, deAiMode: false,
     })),
@@ -226,7 +226,7 @@ it.skipIf(!liveProject)("已配置 JEV 的实际写作请求到达最终模型�
     return reply.value
   })
   const model = vi.spyOn(AgentRunner.prototype, "run").mockResolvedValue({ finalText: "写作评测完成", toolCalls: [], roundsUsed: 1 })
-  const view = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "fast" })
+  const view = await renderChatPanel({ activeConversation: true, aiWorkflowMode: "standard" })
   try {
     const started = performance.now()
     await sendFromPanel(view.container, task)

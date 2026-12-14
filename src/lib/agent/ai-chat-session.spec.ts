@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { ToolRegistry } from "./registry"
-import type { AgentConfig, AgentMessage, Tool } from "./types"
+import type { AgentConfig, AgentMessage, AgentRunCallbacks, AgentStageTrace, AgentToolEvent, Tool } from "./types"
+import { applyAgentToolActivityEvent } from "./tool-events"
 import { runAiChatSession } from "./ai-chat-session"
 
 const agentConfig: AgentConfig = {
@@ -105,6 +106,43 @@ describe("runAiChatSession", () => {
     const passedConfig = agentRunner.run.mock.calls[0][0] as AgentConfig
     expect(passedConfig.tools.map((tool) => tool.name)).toEqual(["read_chapter"])
     expect(agentConfig.tools).toEqual([])
+  })
+
+  it.each([
+    [true, "编写第 581 章正文", true],
+    [true, "继续生成下一章", true],
+    [true, "第 581 章正文讲了什么？", false],
+    [true, "帮我写第 4 章的章纲", false],
+    [false, "编写第 581 章正文", false],
+  ] as const)("自主模式 %s，%s，工具结束后写正文 %s", async (autonomousWriting, userMessage, writing) => {
+    let stages: AgentStageTrace[] = []
+    const onToolEvent = (event: AgentToolEvent) => {
+      stages = applyAgentToolActivityEvent(stages, event)
+    }
+    const isWriting = () => stages.some(stage => stage.id === "autonomous_draft" && stage.status === "running")
+    const run = async (_config: AgentConfig, _registry: ToolRegistry, _messages: AgentMessage[], callbacks: AgentRunCallbacks) => {
+      function emit(callId: string, name: string, type: AgentToolEvent["type"]) {
+        callbacks.onToolEvent?.({ callId, name, type, params: {}, timestamp: Date.now() })
+      }
+      emit("a", "list_chapters", "call_started")
+      emit("b", "search_chapters", "call_started")
+      emit("a", "list_chapters", "result")
+      expect(isWriting()).toBe(false)
+      emit("b", "search_chapters", "result")
+      expect(isWriting()).toBe(writing)
+      emit("c", "read_chapter", "call_started")
+      expect(isWriting()).toBe(false)
+      expect(stages.find(stage => stage.id === "read_context")?.status).toBe("running")
+      emit("c", "read_chapter", "result")
+      expect(isWriting()).toBe(writing)
+      if (writing) expect(stages.filter(stage => stage.status === "running")).toHaveLength(1)
+      return { toolCalls: [], roundsUsed: 3, finalText: "回复" }
+    }
+    await runAiChatSession({
+      userMessage, agentConfig: { ...agentConfig, autonomousWriting }, registry: new ToolRegistry(),
+      messages: [], callbacks: { onToolEvent, onText: vi.fn(), onDone: vi.fn(), onError: vi.fn() },
+      agentRunner: { run },
+    })
   })
 
   it("forwards activity callbacks to AgentRunner", async () => {

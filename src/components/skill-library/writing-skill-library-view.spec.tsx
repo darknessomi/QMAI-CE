@@ -136,7 +136,7 @@ describe("WritingSkillLibraryView", () => {
     )
     await click(container.querySelector('[data-testid="writing-skill-kind-review"]'))
     await click(container.querySelector('[data-testid="writing-skill-stage-review"]'))
-    await click(container.querySelector('[data-testid="writing-skill-mode-fast"]'))
+    await click(container.querySelector('[data-testid="writing-skill-mode-autonomous"]'))
 
     await click(container.querySelector('[data-testid="writing-skill-save-button"]'))
 
@@ -147,7 +147,7 @@ describe("WritingSkillLibraryView", () => {
       description: "三次转折，四次震惊。",
       kind: ["structure", "planning", "review"],
       stages: ["planning", "drafting", "review"],
-      modes: ["standard", "strict", "fast"],
+      modes: ["standard", "strict", "autonomous"],
       content: "每章设置三次局势变化和四次信息冲击。",
       source: "uploaded",
     })
