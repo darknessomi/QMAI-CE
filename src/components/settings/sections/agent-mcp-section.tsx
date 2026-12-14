@@ -6,7 +6,7 @@ import { copyDirectory, createDirectory, deleteFile, fileExists } from "@/comman
 import { buildMcpConfigInstallText, buildSkillInstallText } from "@/lib/mcp/copy-text"
 import { applyMcpSettings, readBundledSkillInstallInfo } from "@/lib/mcp/startup"
 import { pickDirectory } from "@/lib/platform"
-import { joinPath } from "@/lib/path-utils"
+import { joinPath, normalizePath } from "@/lib/path-utils"
 import { loadMcpSettings, saveMcpSettings } from "@/lib/project-store"
 
 
@@ -97,14 +97,14 @@ export function AgentMcpSection() {
 
   async function openDoc() {
     const localDoc = install
-      ? joinPath(install.skillDir.replace(/\/skills\/qmai-mcp\/?$/, ""), "docs/mcp-agent-tools-分支说明.md")
+      ? joinPath(normalizePath(install.skillDir).replace(/\/skills\/qmai-mcp\/?$/, ""), "README.md")
       : ""
     if (localDoc && await fileExists(localDoc).catch(() => false)) {
       const { openPath } = await import("@tauri-apps/plugin-opener")
       await openPath(localDoc)
       return
     }
-    await openExternalUrl("https://github.com/darknessomi/QMAI-CE/blob/main/docs/mcp-agent-tools-分支说明.md")
+    await openExternalUrl("https://github.com/darknessomi/QMAI-CE/blob/main/README.md#mcp")
   }
 
   return (
