@@ -1,5 +1,7 @@
-import { chapterBound, searchChapterEvidence } from "@/lib/novel/chapter-evidence"
-import { isAiExcludedContent } from "@/lib/novel/ai-exclude"
+import { chapterBound, chapterProse, keywordPassages, searchChapterEvidence } from "@/lib/novel/chapter-evidence"
+import { parsePersonaProjectionFrontmatter } from "@/lib/novel/persona-projection"
+import { isFinalChapter } from "@/lib/novel/chapter-meta"
+import { isAiExcluded } from "@/lib/novel/ai-exclude"
 import type { Tool } from "../types"
 import { listDirectory, readFile } from "@/commands/fs"
 import type { ReadTextFile } from "./read-markdown-resource"
@@ -7,8 +9,9 @@ import type { ReadTextFile } from "./read-markdown-resource"
 interface ChapterSearchMatch {
   chapterName: string
   path: string
-  location: "正文" | "文件名"
+  location: "正文" | "文件名" | "标题"
   snippet: string
+  status?: string
 }
 
 const MAX_RESULTS = 10
@@ -35,6 +38,7 @@ function createLeadingSnippet(content: string): string {
 export function createSearchChaptersTool(
   chaptersDir: string,
   readTextFile: ReadTextFile = readFile,
+  autonomous = false,
 ): Tool {
   return {
     name: "search_chapters",
@@ -55,9 +59,9 @@ export function createSearchChaptersTool(
       if (params.evidenceOnly === true || params.fromChapter !== undefined || params.toChapter !== undefined) {
         try {
           const { hits, coverage } = await searchChapterEvidence(chaptersDir, keyword, {
-            from: chapterBound(params.fromChapter), to: chapterBound(params.toChapter), read: readTextFile, signal,
+            from: chapterBound(params.fromChapter), to: chapterBound(params.toChapter), read: readTextFile, signal, withContext: autonomous,
           })
-          return [coverage, ...hits.map(hit => `第${hit.number}章 · ${hit.path}\n原文：${hit.quote}`)].join("\n")
+          return [coverage, ...hits.map(hit => `第${hit.number}章 · ${hit.path}\n原文：${hit.passages ?? hit.quote}`)].join("\n")
         } catch (error) {
           return `原文查证未完成：${error instanceof Error ? error.message : String(error)}`
         }
@@ -89,19 +93,25 @@ export function createSearchChaptersTool(
           continue
         }
 
-        if (isAiExcludedContent(content)) continue
+        const { body, rawBlock, frontmatter } = parsePersonaProjectionFrontmatter(content)
+        if (isAiExcluded(frontmatter)) continue
         const chapterName = file.name.replace(/\.md$/i, "")
         const nameMatches = chapterName.toLowerCase().includes(keywordLower)
-        const contentIndex = content.toLowerCase().indexOf(keywordLower)
-        if (!nameMatches && contentIndex === -1) continue
+        const prose = autonomous ? chapterProse(body) : content
+        const contentIndex = prose.toLowerCase().indexOf(keywordLower)
+        if (!nameMatches && contentIndex === -1 && !body.toLowerCase().includes(keywordLower)) continue
 
+        const passages = autonomous && contentIndex >= 0
+          ? keywordPassages(prose, prose.slice(contentIndex, contentIndex + keyword.length), rawBlock.split("\n").length, 640)
+          : ""
         matches.push({
           chapterName,
           path: file.path,
-          location: contentIndex >= 0 ? "正文" : "文件名",
+          status: autonomous ? (frontmatter && isFinalChapter(frontmatter) ? "定稿" : "非定稿，仅供参考") : undefined,
+          location: contentIndex >= 0 ? "正文" : nameMatches ? "文件名" : "标题",
           snippet: contentIndex >= 0
-            ? createContentSnippet(content, contentIndex, keyword.length)
-            : createLeadingSnippet(content),
+            ? passages || createContentSnippet(prose, contentIndex, keyword.length)
+            : createLeadingSnippet(prose),
         })
       }
 
@@ -114,7 +124,7 @@ export function createSearchChaptersTool(
       for (const [index, match] of matches.entries()) {
         lines.push(`${index + 1}. ${match.chapterName}`)
         lines.push(`路径：${match.path}`)
-        lines.push(`命中位置：${match.location}`)
+        lines.push(`命中位置：${match.location}${match.status ? `（${match.status}）` : ""}`)
         lines.push(`命中片段：${match.snippet}`)
       }
       if (matches.length >= MAX_RESULTS) {

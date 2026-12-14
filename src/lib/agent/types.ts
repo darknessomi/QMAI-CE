@@ -53,6 +53,8 @@ export interface Tool {
    */
   inputSchema?: Record<string, unknown>
   execute(params: Record<string, unknown>, signal?: AbortSignal, context?: ToolExecutionContext): Promise<string>
+  /** 仅在读取成功后为模型整理证据，工具记录和引用保留原文。 */
+  formatReadResult?: (params: Record<string, unknown>, result: string) => string
   generatePreview?: (params: Record<string, unknown>, signal?: AbortSignal, context?: ToolExecutionContext) => Promise<string>
 }
 

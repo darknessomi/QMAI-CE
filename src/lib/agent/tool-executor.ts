@@ -189,6 +189,10 @@ export async function executeAgentTool(
       })
       return { record, responseText: result, success: false }
     }
+    const responseText = splitToolResultForModel(result)
+    const modelText = tool.category === "read" && tool.formatReadResult
+      ? tool.formatReadResult(call.arguments, responseText)
+      : responseText
     record.status = "done"
     callbacks.onToolResult(call.id, result)
     callbacks.onToolEvent?.({
@@ -202,7 +206,7 @@ export async function executeAgentTool(
     return {
       record,
       // 带 uiDisplay 的结果（Gemini 搜索建议 HTML）只存进记录给界面用，不发给模型；其它结果原样。
-      responseText: splitToolResultForModel(result),
+      responseText: modelText,
       success: true,
       ...(deliveredFinalContent ? { finalContent: deliveredFinalContent } : {}),
     }

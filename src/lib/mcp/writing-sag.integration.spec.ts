@@ -167,6 +167,49 @@ describe("MCP 写作实际组包与模型输入", () => {
     expect(history.messages.at(-1)?.agentStages?.at(-1)).toMatchObject({ id: "autonomous_draft", status: "done" })
   })
 
+  it("自主模式把多处原文、章纲差异和长台账中段送到写作模型，文件记录保持原样", async () => {
+    setupModel(true)
+    const overlay = "# 第5章 码头\n北港合同第二批货物被扣，船长林青到场。"
+    const ledger = "无关条目\n".repeat(2500) + "| 03-01／5 | 北港合同第三批货物被扣 |\n" + "其他条目\n".repeat(2500)
+    await writeFileRaw(chapter, sourceText("# 第1章 林青\n林青出门了。\n" + "下着雨。".repeat(2800) + "\n林青是渡船的船长。"))
+    await writeFileRaw(book.path + "/wiki/outlines/章纲/第5章.md", overlay)
+    await writeFileRaw(book.path + "/wiki/outlines/材料/台账.md", ledger)
+    await writeFileRaw(book.path + "/wiki/outlines/材料/禁读.md", "---\nai_exclude: true\n---\n第5章北港合同第四批秘密交割。")
+    const calls = [
+      ["read_outline", { path: "章纲/第5章.md" }],
+      ["read_outline", { path: "材料/台账.md", keyword: "北港" }],
+      ["read_outline", { path: "材料/禁读.md", keyword: "北港" }],
+      ["search_chapters", { keyword: "林青", evidenceOnly: true, toChapter: 4 }],
+      ["read_chapter", { path: chapter, keyword: "船长" }],
+    ] as const
+    const draft = "# 第5章 码头\n船长林青拿到第三批货物的清单。"
+    vi.mocked(streamChat).mockImplementationOnce(async (_, _messages, cb) => {
+      calls.forEach(([name, params], index) => cb.onToolCallDelta?.({
+        index, id: `read-${index}`, name, arguments: JSON.stringify(params),
+      }))
+      cb.onDone()
+    }).mockImplementationOnce(async (_, _messages, cb) => {
+      cb.onToken(draft)
+      cb.onDone()
+    })
+    await runWritingConversation({ projectPath: book.path, message: "编写第 5 章正文", workflowMode: "autonomous" })
+    expect(vi.mocked(streamChat)).toHaveBeenCalledTimes(2)
+    const messages = vi.mocked(streamChat).mock.calls[1][1]
+    const results = messages.filter(m => m.role === "tool").map(m => m.content)
+    expect(results[1]).toContain("「第二批」与「第三批」")
+    expect(results[1]).toContain("第2501行命中")
+    expect(results[1]).not.toContain("无关条目".repeat(200))
+    expect(results[2]).toContain("不得读取")
+    expect(results[3]).toContain("林青出门了")
+    expect(results[3]).toContain("林青是渡船的船长")
+    expect(results[4]).toContain("林青是渡船的船长")
+    expect(JSON.stringify(messages)).not.toContain("第四批秘密交割")
+    expect(JSON.stringify(messages)).toContain("正史和此前定稿正文")
+    const reply = (await loadChatHistory(book.path)).messages.at(-1)
+    expect(reply?.agentToolCalls?.[1].result).toBe(ledger)
+    expect(reply?.content).toBe(draft)
+  })
+
   it("自主模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {
     setupModel(true)
     vi.mocked(classifyTaskIntent).mockClear()
