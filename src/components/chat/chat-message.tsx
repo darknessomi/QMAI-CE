@@ -387,7 +387,11 @@ export function ChatMessage({
               ) : null}
               {/* 等待文案挂在正文之后：整段生成期间始终显示在最下面，
                   生成结束（isAgentRunning 转假）时随指示器一起消失。 */}
-              {message.isAgentRunning ? <AgentThinkingIndicator /> : null}
+              {message.isAgentRunning ? (
+                <AgentThinkingIndicator
+                  drafting={message.agentStages?.some(stage => stage.id === "autonomous_draft" && stage.status === "running")}
+                />
+              ) : null}
             </>
           )}
         </div>
@@ -1034,12 +1038,12 @@ export function StreamingMessage({ content, isStreaming = true }: StreamingMessa
   );
 }
 
-function AgentThinkingIndicator() {
-  const hint = useWaitingHint(true);
+function AgentThinkingIndicator({ drafting }: { drafting?: boolean }) {
+  const hint = useWaitingHint(!drafting);
   return (
     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      <span>{hint ?? "正在生成中..."}</span>
+      <span>{drafting ? "正在写正文" : hint ?? "正在生成中..."}</span>
     </div>
   );
 }

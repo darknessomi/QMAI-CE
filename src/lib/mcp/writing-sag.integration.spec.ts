@@ -9,6 +9,7 @@ import { classifyTaskIntent } from "@/lib/novel/task-intent-classifier"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
 import { createTempProject, realFs, writeFileRaw } from "@/test-helpers/fs-temp"
 import { runWritingConversation } from "./writing-conversation"
+import { writingProgressStore } from "./writing-progress"
 import { loadChatHistory } from "@/lib/persist"
 
 vi.mock("@/commands/fs", async original => ({
@@ -139,6 +140,31 @@ describe("MCP 写作实际组包与模型输入", () => {
       expect.objectContaining({ id: "prepare_agent_context", title: "准备写作模型上下文" }),
       expect.objectContaining({ id: "agent_dispatch", title: "等待写作模型响应" }),
     ]))
+  })
+
+  it("自主写作在最后一次本地搜索和首个正文片段之间报告正文阶段", async () => {
+    setupModel(true)
+    const start = vi.spyOn(writingProgressStore, "start")
+    vi.mocked(streamChat)
+      .mockImplementationOnce(async (_, _messages, cb) => {
+        cb.onToolCallDelta?.({ index: 0, id: "local", name: "search_chapters", arguments: '{"keyword":"渡船"}' })
+        cb.onDone()
+      })
+      .mockImplementationOnce(async (_, _messages, cb) => {
+        const progress = await writingProgressStore.get(start.mock.calls[0][0])
+        expect(progress.currentStage).toMatchObject({ title: "正在写正文", status: "running" })
+        expect(progress.stages).not.toContainEqual(expect.objectContaining({ id: "external_search" }))
+        expect(progress.tools[0]).toMatchObject({ name: "search_chapters", status: "done" })
+        expect(JSON.stringify(progress)).not.toContain("渡船")
+        cb.onToken("# 第5章 码头\n渡船靠岸。")
+        cb.onDone()
+      })
+    await runWritingConversation({ projectPath: book.path, message: "编写第 5 章正文", workflowMode: "autonomous" })
+    const progress = await writingProgressStore.get(start.mock.calls[0][0])
+    expect(progress.status).toBe("completed")
+    expect(progress.currentStage).toMatchObject({ id: "autonomous_draft", status: "done" })
+    const history = await loadChatHistory(book.path)
+    expect(history.messages.at(-1)?.agentStages?.at(-1)).toMatchObject({ id: "autonomous_draft", status: "done" })
   })
 
   it("自主模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {

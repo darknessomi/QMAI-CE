@@ -132,6 +132,16 @@ describe("chapter co-creation rendering", () => {
 })
 
 describe("agent stage stream integration", () => {
+  it("在自主写作的等待提示中显示当前正文阶段，结束后撤下提示", () => {
+    const message: DisplayMessage = {
+      id: "draft", role: "assistant", content: "", timestamp: 1, conversationId: "conv-1",
+      isAgentRunning: true,
+      agentStages: [{ id: "autonomous_draft", title: "撰写正文", status: "running", summary: "", events: [] }],
+    }
+    expect(renderToStaticMarkup(<ChatMessage message={message} />)).toContain("正在写正文")
+    expect(renderToStaticMarkup(<ChatMessage message={{ ...message, isAgentRunning: false }} />)).not.toContain("正在写正文")
+  })
+
   it("renders structured generation process above final assistant content", () => {
     const message: DisplayMessage = {
       id: "assistant-1",

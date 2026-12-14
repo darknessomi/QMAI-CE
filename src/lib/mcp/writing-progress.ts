@@ -69,6 +69,7 @@ function stageView(stage: AgentStageTrace): ProgressStage {
   return {
     id: stage.id,
     title: stage.id === "preparing" ? "准备写作上下文"
+      : stage.id === "autonomous_draft" && stage.status === "running" ? "正在写正文"
       : writingModelStageTitle(stage.id, stage.title) ?? resolveAgentStageTitle(stage.id, "执行阶段"),
     status: stage.status, startedAt: stage.startedAt, finishedAt: stage.finishedAt,
   }

@@ -5,7 +5,7 @@ import type {
   AgentStageTrace,
   AgentToolEvent,
 } from "./types"
-import { getWorkflowToolResultDisplay } from "./workflow-trace"
+import { getWorkflowToolResultDisplay, isWebResearchToolName } from "./workflow-trace"
 
 const EMPTY_CONTENT = "本阶段未返回可展示内容。"
 const AGGREGATE_STAGE_IDS = new Set(["chapter_workflow", "react_tools"])
@@ -377,12 +377,9 @@ function formatParams(params: Record<string, unknown>): string {
 }
 
 function inferStageIdFromToolName(name: string): string {
-  if (name === "web_search" || name === "read_web_page" || name === "summarize_search_results") {
-    return "external_search"
-  }
-  if (/read|context|chapter_context/.test(name)) return "read_context"
+  if (isWebResearchToolName(name)) return "external_search"
+  if (name === "search_chapters" || /read|context/.test(name)) return "read_context"
   if (/skill/.test(name)) return "capability_selection"
-  if (/web|search/.test(name)) return "external_search"
   if (/workflow|draft|chapter_/.test(name)) return "chapter_workflow"
   if (/write|save|modify/.test(name)) return "write_confirmation"
   return "react_tools"
@@ -398,6 +395,7 @@ export function resolveAgentStageTitle(stageId: string, fallbackTitle?: string):
     plot_analysis: "分析剧情走向",
     chapter_workflow: "多任务写作循环",
     generate_draft: "生成章节草稿",
+    autonomous_draft: "撰写正文",
     validate_revision: "校验与修正",
     final_polish: "简单审查与修改",
     execution_report: "执行报告",
@@ -431,10 +429,8 @@ function inferStageTitle(event: AgentActivityEvent): string {
 
 function inferActivityKindFromToolName(name: string): AgentActivityKind {
   if (/skill/.test(name)) return "skill_used"
-  if (name === "web_search" || name === "read_web_page" || name === "summarize_search_results" || /web|search/.test(name)) {
-    return "web_search"
-  }
-  if (/read|context/.test(name)) return "read_source"
+  if (isWebResearchToolName(name)) return "web_search"
+  if (name === "search_chapters" || /read|context/.test(name)) return "read_source"
   return "tool_call"
 }
 

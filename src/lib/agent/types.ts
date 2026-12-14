@@ -110,6 +110,8 @@ export interface RequiredToolRunDiagnostics {
 }
 
 export interface AgentToolEvent {
+  /** 自主正文请求在本次工具事件之后的显示阶段。 */
+  autonomousPhase?: "tools" | "draft"
   type: "call_started" | "result" | "error" | "approval_required" | "cancelled"
   callId: string
   parentCallId?: string
