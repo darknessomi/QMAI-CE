@@ -32,7 +32,7 @@ describe("resolveAgentSessionModel", () => {
     })
   })
 
-  it("uses the selected chat model in fast mode instead of the default orchestration model", () => {
+  it("uses the selected chat model in autonomous mode instead of the default orchestration model", () => {
     const previous = useWikiStore.getState()
     useWikiStore.setState({
       aiChatModel: "custom/writer-model",
@@ -42,12 +42,11 @@ describe("resolveAgentSessionModel", () => {
     })
 
     const novelConfig = useWikiStore.getState().novelConfig
-    expect(resolveAgentSessionModel(baseConfig, novelConfig, "simple").model).toBe("writer-model")
-    expect(resolveAgentSessionModel(baseConfig, novelConfig, "fast").model).toBe("writer-model")
+    expect(resolveAgentSessionModel(baseConfig, novelConfig, "autonomous").model).toBe("writer-model")
     expect(resolveAgentSessionModel(baseConfig, novelConfig, "standard").model).toBe("workflow-model")
     expect(resolveAgentSessionModel(baseConfig, novelConfig, "strict").model).toBe("workflow-model")
     useWikiStore.setState({ aiChatModel: "custom/removed" })
-    expect(resolveAgentSessionModel(baseConfig, novelConfig, "simple").model).toBe("")
+    expect(resolveAgentSessionModel(baseConfig, novelConfig, "autonomous").model).toBe("")
   })
 })
 

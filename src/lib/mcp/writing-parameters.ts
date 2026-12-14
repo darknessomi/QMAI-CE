@@ -31,7 +31,7 @@ export function resolveWritingParameters(input: {
 } = {}): ResolvedWritingParameters {
   const state = useWikiStore.getState()
   if (input.workflowMode !== undefined && !isAiWorkflowMode(input.workflowMode)) {
-    throw new Error("写作模式无效，只能是 fast、simple、standard、strict、discuss")
+    throw new Error("写作模式无效，只能是 autonomous、standard、strict、discuss")
   }
   // MCP 不指定模式时，读取聊天框当前选择；显式覆盖仅作用于本次调用。
   const workflowMode = input.workflowMode === undefined
@@ -55,7 +55,7 @@ export function resolveWritingParameters(input: {
         return resolveModelConfig(key, state.llmConfig, state.providerConfigs)
       })()
     : resolveNovelModel(state.llmConfig, state.novelConfig, "writing"))
-  const agentLlm = workflowMode === "fast" || workflowMode === "simple"
+  const agentLlm = workflowMode === "autonomous"
     ? chapterWritingLlm
     : withDepth(resolveAgentSessionModel(state.llmConfig, state.novelConfig, workflowMode))
   if (!hasUsableLlm(chapterWritingLlm, state.providerConfigs) || !hasUsableLlm(agentLlm, state.providerConfigs)) {

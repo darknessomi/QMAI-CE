@@ -195,7 +195,7 @@
   margin-left: auto;
   gap: 2px;
 }
-/* 左组也要可压缩：极窄时先让「快速」这类文字让步，而不是把右组顶到第二排。 */
+/* 左组也要可压缩：极窄时先让「自主」这类文字让步，而不是把右组顶到第二排。 */
 [data-ui-ai-composer] [data-reference-input-footer] > div:first-child {
   flex: 0 1 auto;
   min-width: 0;

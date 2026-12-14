@@ -2,7 +2,8 @@ import type { UserSkill } from "@/lib/novel/skill-library"
 import type { AiCapability, CapabilityIntent, CapabilityKind, CapabilityPermission } from "./types"
 import type { AiWorkflowMode } from "../workflow-mode"
 
-const ALL_MODES: AiWorkflowMode[] = ["fast", "standard", "strict", "discuss"]
+// 自主模式直接从本轮工具注册表获取工具，不走工作流能力预选。
+const WORKFLOW_MODES: AiWorkflowMode[] = ["standard", "strict", "discuss"]
 
 const WRITING_INTENTS: CapabilityIntent[] = [
   "write_chapter",
@@ -97,7 +98,7 @@ function createToolCapability(toolName: string): AiCapability {
     name: TOOL_LABELS[toolName] ?? toolName,
     kind,
     permission,
-    modes: ALL_MODES,
+    modes: WORKFLOW_MODES,
     intents: toolIntents(toolName),
     toolName,
     source: "built-in",

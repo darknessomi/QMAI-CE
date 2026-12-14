@@ -88,7 +88,7 @@ function outputSkill() {
     name: "正文输出协议",
     kind: ["output"],
     stages: ["output"],
-    modes: ["fast", "standard", "strict"],
+    modes: ["autonomous", "standard", "strict"],
     content: "只输出最终文本",
     source: "project",
   })
@@ -97,7 +97,7 @@ function outputSkill() {
 async function runWorkflow(input: {
   userMessage: string
   intent: any
-  mode: "fast" | "standard" | "strict"
+  mode: "autonomous" | "standard" | "strict"
   skills?: ReturnType<typeof normalizeUserSkill>[]
   capabilities?: AiCapability[]
   blockedSources?: string[]
@@ -129,26 +129,19 @@ describe("AI chat workflow convergence", () => {
     vi.mocked(listDirectory).mockResolvedValue([])
   })
 
-  it("fast polish keeps tool use minimal and does not enable write tools", async () => {
+  it("自主模式不通过预选链注入章节工作流和写入工具", async () => {
     const result = await runWorkflow({
       userMessage: "帮我润色这句话",
       intent: "polish_chapter",
-      mode: "fast",
+      mode: "autonomous",
       skills: [outputSkill()],
     })
 
-    expect(result.enabledToolNames).toEqual(expect.arrayContaining([
-      "read_chapter",
-      "read_outline",
-      "load_context",
-      "trim_context",
-    ]))
-    expect(result.enabledToolNames).not.toContain("write_chapter")
-    expect(result.enabledToolNames).not.toContain("run_chapter_workflow")
+    expect(result.enabledToolNames).toEqual([])
     expect((result.selectedCapabilities ?? []).some((item) => item.kind === "user_skill")).toBe(false)
   })
 
-  it("standard next chapter uses the old fast lightweight workflow route", async () => {
+  it("standard next chapter uses the lightweight workflow route", async () => {
     const result = await runWorkflow({
       userMessage: "帮我写下一章",
       intent: "write_chapter",
@@ -196,7 +189,7 @@ describe("AI chat workflow convergence", () => {
     expect(result.enabledToolNames).toEqual(expect.arrayContaining(["web_search", "read_web_page"]))
     expect(result.selectedCapabilities).toContainEqual(expect.objectContaining({
       kind: "web_search",
-      reason: "non-fast mode leaves web search to the model",
+      reason: "workflow leaves web search to the model",
     }))
   })
 

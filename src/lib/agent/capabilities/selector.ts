@@ -19,7 +19,6 @@ const KNOWLEDGE_INTENTS = new Set<NovelTaskIntent>([
   "setting_query",
 ])
 
-const FAST_WRITING_TOOLS = new Set(["read_chapter", "read_outline", "load_context", "trim_context"])
 const STANDARD_WRITING_TOOLS = new Set(["read_chapter", "read_outline", "load_context", "trim_context", "run_chapter_workflow"])
 const STRICT_WRITING_TOOLS = new Set([
   "read_chapter",
@@ -82,15 +81,11 @@ function selectionReason(
   _blockedSources: Set<DataSourceCategory>,
 ): string | null {
   if (capability.kind === "web_search") {
-    // 快速模式是用户手选的最小工具集。其余模式把 web_search 交给模型，
-    // 不用关键词，也不用本地文件名是否命中来开关。
-    if (input.mode === "fast") return null
-    return "non-fast mode leaves web search to the model"
+    return "workflow leaves web search to the model"
   }
 
   if (capability.kind === "user_skill") {
     if (!capability.intents.includes(input.intent) && !capability.intents.includes("general")) return null
-    if (input.mode === "fast") return null
     if (input.mode === "discuss") return null
     if (input.mode === "standard") return "standard mode selected lightweight skill"
     if (input.mode === "strict") return "strict mode selected preselected skill"
@@ -107,10 +102,6 @@ function selectionReason(
 function builtInToolReason(capability: AiCapability, input: SelectCapabilitiesInput): string | null {
   const name = capability.toolName
   if (!name) return null
-
-  if (input.mode === "fast" && WRITING_INTENTS.has(input.intent)) {
-    return FAST_WRITING_TOOLS.has(name) ? "fast mode minimal writing context" : null
-  }
 
   if (input.mode === "standard" && WRITING_INTENTS.has(input.intent)) {
     return STANDARD_WRITING_TOOLS.has(name) ? "standard mode lightweight writing workflow" : null

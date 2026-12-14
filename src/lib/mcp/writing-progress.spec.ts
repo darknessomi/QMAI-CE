@@ -43,10 +43,10 @@ describe("writing progress snapshots", () => {
     expect(saved).not.toContain("秘密")
   })
 
-  it("简单模式直接收到工具降级事件时仍显示写作模型", async () => {
+  it("自主模式直接收到工具降级事件时仍显示写作模型", async () => {
     const { store, input } = fixture()
     const run = await store.start(input)
-    run.activity({ ...activity("agent_dispatch", "stage_output"), id: "simple:tools_unavailable" })
+    run.activity({ ...activity("agent_dispatch", "stage_output"), id: "autonomous:tools_unavailable" })
     await run.finish("completed")
     expect(run.snapshot().currentStage?.title).toBe("等待写作模型响应")
   })

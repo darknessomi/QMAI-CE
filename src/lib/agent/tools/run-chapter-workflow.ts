@@ -61,7 +61,7 @@ function normalizeParams(params: Record<string, unknown>): RunChapterWorkflowPar
     userRequest: typeof params.userRequest === "string" ? params.userRequest : undefined,
     chapterNumber: toNumber(params.chapterNumber),
     workflowMode:
-      params.workflowMode === "fast" || params.workflowMode === "standard" || params.workflowMode === "strict"
+      params.workflowMode === "standard" || params.workflowMode === "strict"
         ? params.workflowMode
         : undefined,
     planBlueprint: typeof params.planBlueprint === "string" ? params.planBlueprint : undefined,
@@ -117,8 +117,8 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       },
       workflowMode: {
         type: "string",
-        description: "执行强度：fast、standard 或 strict。省略时使用当前 AI 会话模式。",
-        enum: ["fast", "standard", "strict"],
+        description: "执行强度：standard 或 strict。省略时使用当前 AI 会话模式。",
+        enum: ["standard", "strict"],
       },
       planBlueprint: {
         type: "string",

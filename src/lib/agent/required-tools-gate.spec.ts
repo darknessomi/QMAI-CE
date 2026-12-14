@@ -9,8 +9,8 @@ import {
 } from "./required-tools-gate"
 
 describe("required-tools-gate", () => {
-  it("简单模式允许任意写作请求直接出稿", () => {
-    expect(resolveRequiredToolsOnce({ novelMode: true, intent: "continue_chapter", mode: "simple" })).toBeUndefined()
+  it("自主模式允许任意写作请求直接出稿", () => {
+    expect(resolveRequiredToolsOnce({ novelMode: true, intent: "continue_chapter", mode: "autonomous" })).toBeUndefined()
   })
 
   it("does not block when no required tools configured", () => {
@@ -97,7 +97,7 @@ describe("required-tools-gate", () => {
 })
 
 describe("resolveRequiredToolsOnce", () => {
-  it("requires workflow for non-fast chapter writing when tool is enabled", () => {
+  it("requires workflow for non-autonomous chapter writing when tool is enabled", () => {
     expect(
       resolveRequiredToolsOnce({
         novelMode: true,
@@ -116,12 +116,12 @@ describe("resolveRequiredToolsOnce", () => {
     ).toEqual(["run_chapter_workflow"])
   })
 
-  it("skips fast mode, non-novel, and non-writing intents", () => {
+  it("skips autonomous mode, non-novel, and non-writing intents", () => {
     expect(
       resolveRequiredToolsOnce({
         novelMode: true,
         intent: "write_chapter",
-        mode: "fast",
+        mode: "autonomous",
         enabledToolNames: ["run_chapter_workflow"],
       }),
     ).toBeUndefined()
@@ -154,7 +154,7 @@ describe("resolveRequiredToolsOnce", () => {
     ).toBeUndefined()
   })
 
-  it("skips discuss mode like fast (co-creation round produces no prose)", () => {
+  it("skips discuss mode like autonomous (co-creation round produces no prose)", () => {
     expect(
       resolveRequiredToolsOnce({
         novelMode: true,

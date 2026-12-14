@@ -27,14 +27,14 @@ vi.mock("./chat-shared", () => ({ useSourceFiles: () => [], getLastQueryPages: (
 
 const initialWiki = useWikiStore.getState()
 const initialChat = useChatStore.getState()
-const id = "simple-test"
+const id = "autonomous-test"
 const draft = "# 第2章 渡船改道\n\n" + "船夫向岸上的人挥了挥手，转身把船靠向了东岸。".repeat(5)
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() })
   vi.clearAllMocks()
   useWikiStore.setState({
-    novelMode: true, project: { id, name: "渡口", path: "/book" }, aiWorkflowMode: "simple",
+    novelMode: true, project: { id, name: "渡口", path: "/book" }, aiWorkflowMode: "autonomous",
     aiChatModel: "openai/writer", defaultLlmModel: "openai/planner",
     novelConfig: { ...DEFAULT_NOVEL_CONFIG, defaultLlmModel: "openai/planner", writingWebSearchEnabled: false },
     llmConfig: { ...initialWiki.llmConfig, model: "planner", provider: "openai", apiKey: "test" },
@@ -58,9 +58,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each(["simple", "discuss"] as const)("从 %s 进入简单写作，正文只由写作模型生成一次", async mode => {
+it.each(["autonomous", "discuss"] as const)("从 %s 进入自主写作，正文只由写作模型生成一次", async mode => {
   if (mode === "discuss") {
-    useWikiStore.setState({ aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "simple" })
+    useWikiStore.setState({ aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "autonomous" })
     useChatStore.setState({ messages: [{
       id: "directions", role: "assistant", content: "可行的走向", timestamp: 1, conversationId: id,
       chapterDiscussProtocol: {

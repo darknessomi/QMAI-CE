@@ -1,4 +1,4 @@
-import { prepareSimpleWriting } from "@/lib/agent/simple-writing"
+import { prepareAutonomousWriting } from "@/lib/agent/autonomous-writing"
 import { detectLastGeneratedChapterNumber } from "@/lib/novel/chapter-utils"
 import type { ToolFactoryOptions } from "@/lib/agent/tools"
 import { runAiChatSession } from "@/lib/agent/ai-chat-session"
@@ -93,10 +93,10 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
   const registry = new ToolRegistry()
   const novelMode = useWikiStore.getState().novelMode
   const toolsEnabled = effectiveToolsEnabled(ctx.agentLlm.model, ctx.agentLlm)
-  const simple = ctx.workflowMode === "simple"
+  const autonomous = ctx.workflowMode === "autonomous"
   let chapterEvidence: ChapterSearchEvidence | undefined
-  if (!simple) ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "task_understanding", title: "识别写作任务", summary: "" }))
-  const taskRoute = simple ? null : await routeTask(ctx.message, {
+  if (!autonomous) ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "task_understanding", title: "识别写作任务", summary: "" }))
+  const taskRoute = autonomous ? null : await routeTask(ctx.message, {
     llmConfig: ctx.agentLlm,
     signal: ctx.signal,
     history: ctx.history,
@@ -130,16 +130,16 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
       chapterEvidence,
     }, ...args),
   })
-  const actor = simple ? "写作模型" : "主 Agent"
+  const actor = autonomous ? "写作模型" : "主 Agent"
   ctx.onActivityEvent?.(createStageStartedEvent({ stageId: "prepare_agent_context", title: `准备${actor}上下文`, summary: "" }))
-  const simpleSession = simple ? await prepareSimpleWriting({
+  const autonomousSession = autonomous ? await prepareAutonomousWriting({
     config: agentConfig, projectPath, task: ctx.message, signal: ctx.signal,
     lastGeneratedChapterNumber: detectLastGeneratedChapterNumber(
       ctx.history.filter(message => message.role === "assistant").map(message => message.content),
     ),
     onRetrievalWarning: ctx.onRetrievalWarning,
   }) : undefined
-  const prePlugin = simple ? null : await runNovelPrePluginChain({
+  const prePlugin = autonomous ? null : await runNovelPrePluginChain({
     config: toolsEnabled ? undefined : { disabledPlugins: ["select_capabilities", "build_system_prompt"] },
     deps: { buildContextPack: (project, task, chapter, options) => buildContextPack(project, task, chapter, { ...options, signal: ctx.signal }) },
     input: {
@@ -170,7 +170,7 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
     mode: ctx.workflowMode,
     enabledToolNames: toolsEnabled ? prePlugin?.enabledToolNames : [],
   })
-  const systemPrompt = simpleSession?.systemPrompt ?? (toolsEnabled
+  const systemPrompt = autonomousSession?.systemPrompt ?? (toolsEnabled
     ? prePlugin?.finalSystemPrompt?.trim() || agentConfig.systemPrompt
     : [agentConfig.systemPrompt, "本轮未启用工具，请直接根据已有资料完成用户要求。", prePlugin?.novelSystemPrompt].filter(Boolean).join("\n\n"))
   const sourceRefs = chapterEvidence?.sources
@@ -179,7 +179,7 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
   ctx.onActivityEvent?.(createAgentActivityEvent({
     id: "prepare_agent_context:ready", stageId: "prepare_agent_context", kind: "stage_output",
     title: "写作上下文已准备",
-    content: simple && !toolsEnabled ? "本轮工具不可用，按现有资料直接作答。" : sourceRefs?.length ? `已将 ${sourceRefs.length} 段原文引文加入上下文。` : "已组装本轮写作请求。",
+    content: autonomous && !toolsEnabled ? "本轮工具不可用，按现有资料直接作答。" : sourceRefs?.length ? `已将 ${sourceRefs.length} 段原文引文加入上下文。` : "已组装本轮写作请求。",
     sourceRefs,
   }))
   let reply = ""
@@ -196,15 +196,15 @@ async function runDefaultSession(ctx: WritingSessionContext): Promise<string> {
     projectPath,
     agentConfig: {
       ...agentConfig,
-      tools: simpleSession?.tools ?? agentConfig.tools,
-      autonomousWriting: simpleSession?.autonomousWriting,
+      tools: autonomousSession?.tools ?? agentConfig.tools,
+      autonomousWriting: autonomousSession?.autonomousWriting,
       systemPrompt,
       projectPath,
       taskGoal: ctx.message,
       ...(requiredToolsOnce ? { requiredToolsOnce } : {}),
     },
     enabledToolNames: prePlugin?.enabledToolNames,
-    registry: simpleSession?.registry ?? registry,
+    registry: autonomousSession?.registry ?? registry,
     messages: [
       { role: "system", content: systemPrompt },
       ...ctx.history.map((message) => ({ role: message.role as "user" | "assistant" | "system", content: message.content })),
@@ -326,7 +326,7 @@ export async function runWritingConversation(input: {
         try {
           reply = await (deps.runSession ?? runDefaultSession)({
             ...parameters, projectPath, conversationId: target.id, message, history, signal: controller.signal,
-            getChatConversations: parameters.workflowMode === "simple" ? () => loaded.conversations.map(({ id, title }) => ({
+            getChatConversations: parameters.workflowMode === "autonomous" ? () => loaded.conversations.map(({ id, title }) => ({
               id, title, messages: loaded.messages.filter(item => item.conversationId === id && !item.discarded),
             })) : undefined,
             onActivityEvent: (event) => {

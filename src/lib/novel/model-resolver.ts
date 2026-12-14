@@ -267,7 +267,7 @@ export function resolveNovelModel(
 
 /**
  * 解析 AI 会话主 Agent 使用的模型。
- * 快速模式像普通对话/大纲绘制一样由主 Agent 直接出稿，必须用聊天框选中的写作模型。
+ * 自主模式由聊天框选中的写作模型独立完成。
  * 标准/严格模式主 Agent 只负责编排，继续用默认模型；正文由 chapterWritingLlmConfig 走聊天模型。
  */
 export function resolveAgentSessionModel(
@@ -275,16 +275,13 @@ export function resolveAgentSessionModel(
   novelConfig: NovelConfig,
   workflowMode: AiWorkflowMode,
 ): LlmConfig {
-  if (workflowMode === "simple") {
+  if (workflowMode === "autonomous") {
     // 已明确选定的写作模型失效时，不得悄悄切回编排模型。
     const { aiChatModel, providerConfigs } = useWikiStore.getState()
     if (aiChatModel?.trim()) {
       const key = resolveUsableModelKey(aiChatModel, baseConfig, providerConfigs)
       return key ? resolveModelConfig(key, baseConfig, providerConfigs) : toUnusableConfig(baseConfig)
     }
-    return resolveNovelModel(baseConfig, novelConfig, "writing")
-  }
-  if (workflowMode === "fast") {
     return resolveNovelModel(baseConfig, novelConfig, "writing")
   }
   return resolveDefaultModel(baseConfig)

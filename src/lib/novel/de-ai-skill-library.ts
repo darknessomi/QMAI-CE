@@ -635,7 +635,7 @@ export function deAiSkillToUserSkill(skill: DeAiSkill): UserSkill {
     description: skill.description,
     kind: ["style"],
     stages: ["rewrite", "output"],
-    modes: ["fast", "standard", "strict"],
+    modes: ["autonomous", "standard", "strict"],
     content: skill.content,
     source: skill.source === "built-in" ? "built-in" : "project",
     priority: DEFAULT_SKILL_PRIORITY,

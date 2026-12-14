@@ -338,7 +338,7 @@ export class AgentRunner {
         if (config.autonomousWriting) {
           workingMessages.push({ role: "system", content: "本轮工具不可用，请仅依据已有资料直接完成，不要假装调用工具。" })
           callbacks.onActivityEvent?.({
-            id: "simple:tools_unavailable", kind: "stage_output", stageId: "agent_dispatch",
+            id: "autonomous:tools_unavailable", kind: "stage_output", stageId: "agent_dispatch",
             title: "工具不可用", content: "模型不支持工具调用，已改用现有资料作答。", timestamp: Date.now(),
           })
         }

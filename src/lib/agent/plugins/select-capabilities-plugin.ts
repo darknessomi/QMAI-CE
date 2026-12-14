@@ -21,7 +21,7 @@ export function createSelectCapabilitiesPlugin(): PrePlugin {
       })
 
       const mode = resolveAiWorkflowMode(input.aiWorkflowMode)
-      const localEntityHint = mode !== "fast"
+      const localEntityHint = mode !== "autonomous"
         && (route.intent === "character_query" || route.intent === "setting_query")
         ? await buildLocalEntityHint(input.projectPath, input.userMessage)
         : undefined

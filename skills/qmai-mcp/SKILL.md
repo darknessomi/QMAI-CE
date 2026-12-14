@@ -2,12 +2,12 @@
 name: qmai-mcp
 description: 调用本机青幕写作 MCP，后台发起写作并查询实际阶段、工具状态和问题，也支持书架、文档保存、标题、记忆提取、章节排版及来源记忆清理与撤销。写作进度最多跟踪 30 分钟。
 metadata:
-  version: 1.6.4
+  version: 1.6.5
 ---
 
 # qmai-mcp
 
-版本：1.6.4
+版本：1.6.5
 
 青幕写作需要保持打开，并且设置里的 MCP 开关已打开。工具通过本机 MCP 服务 `qmai` 调用。
 
@@ -15,7 +15,15 @@ metadata:
 
 `extract_memory` 只提取记忆，不排版正文。需要排版时单独调用 `format_chapter`。草稿不会进入记忆库，除非对章节显式传入 `allowDraft: true`。
 
-`simple` 为简单模式。写作模型独立判断答疑、讨论或写作，自主选择工具并直接交付结果。
+写作模式为自主（`autonomous`）、标准（`standard`）、严格（`strict`）和共创（`discuss`）。用户未指定模式时省略 `workflowMode`。自主模式由写作模型独立判断需求，按需查阅前文、调用技能或直接作答和写稿。
+
+用户指定自主模式写第 12 章时，向 `writing_conversation` 传入以下参数。
+
+```json
+{"message":"编写第 12 章","workflowMode":"autonomous","background":true}
+```
+
+如果服务的 `workflowMode` 枚举中没有 `autonomous`，请提示用户更新并重启青幕，再重新连接 MCP。不要擅自切换到其他模式。
 
 MCP 写作沿用桌面端保存的 JEV 配置。写第 N 章时，可读取此前的定稿和第 N−1 章已保存的草稿。标记为「AI 不读取」的章节会被排除。配置 JEV 后，SAG2 可返回带路径和行号的原文。JEV 留空时，写作流程也可直接读取上一章正文。
 
@@ -24,7 +32,7 @@ MCP 写作沿用桌面端保存的 JEV 配置。写第 N 章时，可读取此�
 - `list_bookshelf`：列出书架上的书，含书名、id 和路径。
 - `open_bookshelf`：打开书架上的一本书。`name`、`id`、`path` 至少提供一个。同名书有多本时改用 id 或路径。
 - `get_current`：获取当前打开的书和正在打开的文件。
-- `writing_conversation`：`message` 必填。使用 `background: true`，任务完成准备后立即返回包含 `runId`、`conversationId`、`projectPath`、`progressPath` 和 `conversationPath` 的 JSON。其余可选参数为 `projectPath`、`conversationId`、`workflowMode`（fast、simple、standard、strict、discuss）、`model`、`reasoningDepth`（auto、off、low、medium、high、max）。`background` 默认 false，保留等待完整回复的旧用法，但同一 stdio 连接会在等待期间阻塞后续查询。写某一章时，`message` 只写「编写第 N 章」，例如「编写第 200 章」。不要追加章纲路径，不要指定读哪些文件，不要要求调用 `run_chapter_workflow`，不要写「不要列目录」或「不要读其他章节」。读什么、怎么写，由青幕自己的写作流程决定。
+- `writing_conversation`：`message` 必填。使用 `background: true`，任务完成准备后立即返回包含 `runId`、`conversationId`、`projectPath`、`progressPath` 和 `conversationPath` 的 JSON。其余可选参数为 `projectPath`、`conversationId`、`workflowMode`、`model`、`reasoningDepth`（auto、off、low、medium、high、max）。`background` 默认 false，保留等待完整回复的旧用法，但同一 stdio 连接会在等待期间阻塞后续查询。写某一章时，`message` 只写「编写第 N 章」，例如「编写第 200 章」。不要追加章纲路径，不要指定读哪些文件，不要要求调用 `run_chapter_workflow`，不要写「不要列目录」或「不要读其他章节」。读什么、怎么写，由青幕自己的写作流程决定。
 - `get_writing_progress`：必填 `runId`，同时传启动时返回的 `projectPath`，避免切书后查错项目。可选 `afterRevision` 为上次进度版本、`waitMs` 为等待变化的时长（0–30000 毫秒，默认 0）。返回 JSON 进度，`changed: false` 表示这次等待期间没有变化。
 - `stop_writing`：停止当前项目正在进行的写作生成，与界面「停止生成」相同。可选 `projectPath`。没有进行中的生成时会说明。停下后，对话记录里的助手消息是「已停止生成。」
 - `save_document`：保存章节或大纲的完整 Markdown。不排版，不提取记忆。编辑器有未保存修改时拒绝，除非 `overwrite` 为 true。

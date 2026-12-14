@@ -26,6 +26,7 @@ import {
   saveTheme,
   loadAiOutlineModel,
   loadAiWorkflowMode,
+  loadAiWorkflowModeBeforeDiscuss,
   loadLastReadChapter,
   loadOutlineWorkflowMode,
   loadUiBodyFontPx,
@@ -108,6 +109,17 @@ describe("workflow mode persistence", () => {
     storeMocks.set.mockImplementation(async (key: string, value: unknown) => {
       storeMocks.values.set(key, value)
     })
+  })
+
+  it.each(["fast", "simple"])("旧写作偏好 %s 和共创前模式均恢复为自主，大纲快速模式不变", async legacy => {
+    storeMocks.values.set("aiWorkflowMode", legacy)
+    storeMocks.values.set("aiWorkflowModeBeforeDiscuss", legacy)
+    storeMocks.values.set("outlineWorkflowMode", "fast")
+    await expect(loadAiWorkflowMode()).resolves.toBe("autonomous")
+    await expect(loadAiWorkflowModeBeforeDiscuss()).resolves.toBe("autonomous")
+    await expect(loadOutlineWorkflowMode()).resolves.toBe("fast")
+    await saveAiWorkflowMode("autonomous")
+    expect(storeMocks.values.get("aiWorkflowMode")).toBe("autonomous")
   })
 
   it("saves body and outline modes under separate keys", async () => {

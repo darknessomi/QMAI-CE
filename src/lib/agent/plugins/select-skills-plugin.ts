@@ -81,7 +81,7 @@ export function createSelectSkillsPlugin(): PrePlugin {
       return {
         selectedSkills,
         missingSkillNames: deterministicNames.length > 0
-          ? resolveAvailableSkillsByNames(mode === "fast"
+          ? resolveAvailableSkillsByNames(mode === "autonomous"
               ? availableSkills
               : availableSkills.filter((skill) => skill.modes.includes(mode)), deterministicNames).missingNames
           : [],
@@ -96,7 +96,7 @@ export function selectSkillsForRoute(
   mode: AiWorkflowMode,
   requestText = "",
 ): UserSkill[] {
-  if (mode === "fast") return []
+  if (mode === "autonomous") return []
   // 共创（discuss）讨论轮只做方向推演，不自动套用写作技能。
   if (mode === "discuss") return []
 
@@ -135,7 +135,7 @@ export function selectSkillsForRoute(
   return []
 }
 
-function selectOutlineSkills(skills: UserSkill[], mode: Exclude<AiWorkflowMode, "fast">): UserSkill[] {
+function selectOutlineSkills(skills: UserSkill[], mode: Exclude<AiWorkflowMode, "autonomous">): UserSkill[] {
   const limit = mode === "strict" ? 8 : 5
   const options = {
       kinds: ["planning", "structure", "output"],
@@ -159,7 +159,7 @@ function selectOutlineSkills(skills: UserSkill[], mode: Exclude<AiWorkflowMode, 
 
 function selectWritingSkills(
   skills: UserSkill[],
-  mode: Exclude<AiWorkflowMode, "fast">,
+  mode: Exclude<AiWorkflowMode, "autonomous">,
   intent: NovelTaskIntent,
   requestText: string,
 ): UserSkill[] {
@@ -210,7 +210,7 @@ function selectPreferredNames(skills: UserSkill[], names: string[], limit: numbe
 
 function selectByShape(
   skills: UserSkill[],
-  mode: Exclude<AiWorkflowMode, "fast">,
+  mode: Exclude<AiWorkflowMode, "autonomous">,
   options: { kinds: SkillKind[]; stages: SkillStage[]; limit: number },
 ): UserSkill[] {
   return skills
@@ -229,7 +229,7 @@ function isWritingSkill(skill: UserSkill): boolean {
 
 function scoreSkill(
   skill: UserSkill,
-  mode: Exclude<AiWorkflowMode, "fast">,
+  mode: Exclude<AiWorkflowMode, "autonomous">,
   options: { kinds: SkillKind[]; stages: SkillStage[] },
 ): number {
   let score = 0

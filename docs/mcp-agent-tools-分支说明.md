@@ -15,7 +15,7 @@ MCP 写作沿用桌面端保存的 JEV 配置。配置 JEV 后，普通写作也
 - `list_bookshelf`：列出书架上的书，含书名、id 和路径。
 - `open_bookshelf`：按书名、id 或路径打开一本书，并切换到这本书。同名书有多本时改用 id 或路径。
 - `get_current`：获取当前打开的书，以及正在打开的文件。
-- `writing_conversation`：写作对话。`message` 必填。可选 `projectPath`、`conversationId`、`workflowMode`（`fast`、`standard`、`strict`、`discuss`）、`model`、`reasoningDepth`（`auto`、`off`、`low`、`medium`、`high`、`max`）。未传的写作参数使用当前界面值，不改写界面选择。找不到传入的模型 id 时返回错误。
+- `writing_conversation`：写作对话。`message` 必填。可选 `projectPath`、`conversationId`、`workflowMode`（自主 `autonomous`、标准 `standard`、严格 `strict`、共创 `discuss`）、`model`、`reasoningDepth`（`auto`、`off`、`low`、`medium`、`high`、`max`）。未传的写作参数使用当前界面值，不改写界面选择。找不到传入的模型 id 时返回错误。
 - `writing_conversation` 的 `background` 默认 `false`，保留同步返回；设为 `true` 后先返回任务 `runId`、`conversationId`、`projectPath`、`progressPath` 和 `conversationPath`，写作继续在青幕进程内执行。
 - `get_writing_progress`：按 `projectPath` 和必填 `runId` 查询实际写作进度。可传 `afterRevision`、`waitMs`（0–30000）等待变化，无变化返回 `changed: false`。进度不包含正文、思考、工具参数或完整结果；快照原子保存到 `.qmai/writing-runs/<runId>.json`。状态为 `running`、`needs_input`、`completed`、`failed`、`cancelled`、`interrupted`；保存完整会话后才能报告完成，软件重启后的遗留运行任务在查询时标为中断。
 - `stop_writing`：停止当前项目正在进行的写作生成，与界面「停止生成」相同。可选 `projectPath`。没有进行中的生成时会说明。
@@ -25,6 +25,16 @@ MCP 写作沿用桌面端保存的 JEV 配置。配置 JEV 后，普通写作也
 - `format_chapter`：与编辑器「一键排版」相同，只接受章节路径。
 
 路径必须落在该项目的 `QM/` 或 `wiki/` 章节、大纲目录内。正文和大纲没有删除工具。写作对话里仍然不会自动调用写正文、写大纲或写记忆。
+
+## 自主写作
+
+自主模式由写作模型独立处理请求。模型可以直接答疑、讨论或写稿，也可以按需读取前文、检索资料、调用技能和自检。它不经过固定的章节接力流程。调用 `writing_conversation` 后，用返回的 `runId` 和 `projectPath` 查询进度。
+
+```json
+{"message":"编写第 12 章","workflowMode":"autonomous","background":true}
+```
+
+升级时，桌面端会将旧的「快速」和「简单」写作偏好按「自主」读取。外部脚本若显式传入 `fast` 或 `simple`，需改用 `autonomous`。若客户端仍显示旧的模式列表，请更新并重启青幕，再重新连接 MCP。
 
 ## 记忆维护
 

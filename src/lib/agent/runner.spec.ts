@@ -66,7 +66,7 @@ describe("AgentRunner", () => {
     breakpointMocks.clearTaskBreakpoint.mockClear()
   })
 
-  it("简单模式为最终回复保留一轮，工具结果和目标仍在上下文中", async () => {
+  it("自主模式为最终回复保留一轮，工具结果和目标仍在上下文中", async () => {
     const read: Tool = {
       name: "read_chapter", description: "读章节", category: "read", parameters: {},
       execute: vi.fn(async () => "渡船停在南岸。"),

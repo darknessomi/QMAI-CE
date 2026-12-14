@@ -88,7 +88,7 @@ pub fn tools_list_result() -> Value {
                     "message": prop("用户要说的话"),
                     "projectPath": prop("项目目录。不传则使用当前打开的项目"),
                     "conversationId": prop("要继续的写作会话 id。不传则新建"),
-                    "workflowMode": { "type": "string", "enum": ["fast", "simple", "standard", "strict", "discuss"], "description": "这一次的写作模式" },
+                    "workflowMode": { "type": "string", "enum": ["autonomous", "standard", "strict", "discuss"], "description": "本次写作模式：autonomous 自主、standard 标准、strict 严格、discuss 共创。自主模式由写作模型按需选择工具并直接交付结果。" },
                     "model": prop("这一次的写作模型 id"),
                     "reasoningDepth": { "type": "string", "enum": ["auto", "off", "low", "medium", "high", "xhigh", "max"], "description": "这一次的思考深度" },
                     "background": { "type": "boolean", "default": false, "description": "为 true 时后台执行，返回 runId、conversationId 和进度文件路径；断开客户端不取消任务" }
@@ -283,8 +283,10 @@ mod tests {
         let tools = listed["tools"].as_array().unwrap();
         let writing = tools.iter().find(|tool| tool["name"] == "writing_conversation").unwrap();
         assert_eq!(writing["inputSchema"]["properties"]["background"]["default"], false);
-        assert!(writing["inputSchema"]["properties"]["workflowMode"]["enum"]
-            .as_array().unwrap().contains(&json!("simple")));
+        assert_eq!(
+            writing["inputSchema"]["properties"]["workflowMode"]["enum"],
+            json!(["autonomous", "standard", "strict", "discuss"])
+        );
         assert_eq!(writing["inputSchema"]["required"], json!(["message"]));
         let progress = tools.iter().find(|tool| tool["name"] == "get_writing_progress").unwrap();
         assert_eq!(progress["inputSchema"]["required"], json!(["runId"]));

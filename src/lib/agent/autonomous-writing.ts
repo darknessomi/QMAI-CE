@@ -9,7 +9,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { ToolRegistry } from "./registry"
 import type { AgentConfig, Tool } from "./types"
 
-interface SimpleWritingInput {
+interface AutonomousWritingInput {
   config: AgentConfig
   projectPath: string
   task: string
@@ -21,7 +21,7 @@ interface SimpleWritingInput {
 }
 
 // 此处仅存本轮的资料包，不跨会话共享章号、检索结果或临时文风。
-function contextTools(input: SimpleWritingInput, chapterNumber: number | undefined, budget: number): Tool[] {
+function contextTools(input: AutonomousWritingInput, chapterNumber: number | undefined, budget: number): Tool[] {
   let loaded: ContextPack | undefined
   const render = (pack: ContextPack, tokens: number) => {
     // 正典、规则和本轮文风已常驻系统消息，勿重复占用工具窗口或带回项目默认文风。
@@ -65,9 +65,9 @@ function contextTools(input: SimpleWritingInput, chapterNumber: number | undefin
 
 const webTools = new Set(["web_search", "read_web_page", "summarize_search_results"])
 
-export function simpleWritingPrompt(tools: Tool[] | undefined, targetChars: number): string {
+export function autonomousWritingPrompt(tools: Tool[] | undefined, targetChars: number): string {
   return [
-    "## 简单模式 · 自主写作",
+    "## 自主模式 · 自主写作",
     "你的目标是独立完成用户本轮请求。结合对话自行判断是答疑、讨论、规划，还是生成、续写、改写或润色正文。用中文回复，除非用户另有要求。",
     "## 可选工作清单（没有固定顺序）",
     "按需选择、跳过、重复或组合以下工作。资料充分时可直接作答，无需调用任何工具。",
@@ -88,7 +88,7 @@ export function simpleWritingPrompt(tools: Tool[] | undefined, targetChars: numb
 }
 
 /** 两个入口共用同一份工具清单和执行注册表，不走意图分类或章节接力。 */
-export async function prepareSimpleWriting(input: SimpleWritingInput) {
+export async function prepareAutonomousWriting(input: AutonomousWritingInput) {
   const { config, projectPath, task, signal, writingStyleIdOverride } = input
   const { novelConfig, novelMode } = useWikiStore.getState()
   const budget = resolveContextPackTokenBudget({ maxContextSize: config.llmConfig.maxContextSize })
@@ -132,7 +132,7 @@ export async function prepareSimpleWriting(input: SimpleWritingInput) {
   if (pack.sagEvidence?.warning) input.onRetrievalWarning?.(pack.sagEvidence.warning)
   signal?.throwIfAborted()
   const systemPrompt = [
-    simpleWritingPrompt(tools, resolveChapterLengthSpec(novelConfig.chapterTargetChars).targetChars),
+    autonomousWritingPrompt(tools, resolveChapterLengthSpec(novelConfig.chapterTargetChars).targetChars),
     chapterNumber ? `本轮涉及的章节线索：第${chapterNumber}章，具体目标以用户请求为准。` : "",
     contextPackToPrompt(promptPack, budget),
   ].filter(Boolean).join("\n\n")

@@ -339,7 +339,8 @@ describe("deep chapter unfinished continuation action", () => {
     const source = readFileSync(resolve(__dirname, "chat-panel.tsx"), "utf8")
 
     expect(source).toContain("AI 会话执行模式")
-    expect(source).toContain("快速")
+    expect(source).toContain("自主")
+    expect(source).toContain("共创")
     expect(source).toContain("标准")
     expect(source).toContain("严格")
     expect(source).toContain("编辑章节")

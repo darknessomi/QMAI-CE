@@ -88,11 +88,11 @@ async function writeViaMcp() {
 }
 
 describe("MCP 写作实际组包与模型输入", () => {
-  it("简单模式由同一个写作模型按需加载和裁剪资料，直接交稿", async () => {
+  it("自主模式由同一个写作模型按需加载和裁剪资料，直接交稿", async () => {
     setupModel(true)
     const { providerConfigs, novelConfig } = useWikiStore.getState()
     useWikiStore.setState({
-      aiWorkflowMode: "simple", novelConfig: { ...novelConfig, defaultLlmModel: "custom/planner" },
+      aiWorkflowMode: "autonomous", novelConfig: { ...novelConfig, defaultLlmModel: "custom/planner" },
       providerConfigs: {
         custom: { ...providerConfigs.custom, savedModels: [
           ...providerConfigs.custom.savedModels!, { id: "planner", model: "planner", name: "Planner", createdAt: 2 },
@@ -141,23 +141,23 @@ describe("MCP 写作实际组包与模型输入", () => {
     ]))
   })
 
-  it("简单模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {
+  it("自主模式允许不调用工具直接答疑，不加载章节和检索结果", async () => {
     setupModel(true)
     vi.mocked(classifyTaskIntent).mockClear()
     vi.mocked(streamChat).mockImplementationOnce(async (_, _messages, cb) => {
       cb.onToken("可以让主角先试探对方。")
       cb.onDone()
     })
-    await runWritingConversation({ projectPath: book.path, message: "讨论一下主角如何应对？", workflowMode: "simple" })
+    await runWritingConversation({ projectPath: book.path, message: "讨论一下主角如何应对？", workflowMode: "autonomous" })
     expect(vi.mocked(streamChat)).toHaveBeenCalledOnce()
     expect(classifyTaskIntent).not.toHaveBeenCalled()
     expect(searchCalls()).toHaveLength(0)
     expect((await loadChatHistory(book.path)).messages.at(-1)?.content).toBe("可以让主角先试探对方。")
   })
 
-  it("简单模式在工具不可用时由写作模型按现有资料直接作答", async () => {
+  it("自主模式在工具不可用时由写作模型按现有资料直接作答", async () => {
     setupModel(false)
-    useWikiStore.setState({ aiWorkflowMode: "simple" })
+    useWikiStore.setState({ aiWorkflowMode: "autonomous" })
     vi.mocked(classifyTaskIntent).mockClear()
     const run = vi.spyOn(AgentRunner.prototype, "run")
     await writeViaMcp()
@@ -170,9 +170,9 @@ describe("MCP 写作实际组包与模型输入", () => {
     expect(vi.mocked(streamChat).mock.calls.map(([model]) => model.model)).toEqual(["o1"])
   })
 
-  it("简单模式可选工具与本轮权限一致，无法读取禁读章节或更改项目", async () => {
+  it("自主模式可选工具与本轮权限一致，无法读取禁读章节或更改项目", async () => {
     setupModel(true)
-    useWikiStore.setState({ aiWorkflowMode: "simple" })
+    useWikiStore.setState({ aiWorkflowMode: "autonomous" })
     await writeFileRaw(chapter, sourceText(quote).replace("chapter_number:", "ai_exclude: true\nchapter_number:"))
     await writeFileRaw(book.path + "/.qmai/outline-chats.json", JSON.stringify({
       conversations: [{ id: "directions", title: "剧情走向", messages: [{ role: "user", content: "船长失踪" }] }],

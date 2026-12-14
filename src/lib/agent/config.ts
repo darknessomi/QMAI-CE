@@ -77,7 +77,7 @@ export function buildAgentConfig(
   // 只判开关的话，黑名单模型在开关打开时仍会被注册工具并随请求发出，
   // 服务端直接 400；只判黑名单的话，用户关掉开关也不起作用。
   const toolsEnabled = effectiveToolsEnabled(modelId, options.llmConfig)
-  const simple = options.aiWorkflowMode === "simple"
+  const autonomous = options.aiWorkflowMode === "autonomous"
   registerAllBuiltInTools(registry, toolsEnabled
     ? options
     : {
@@ -90,7 +90,7 @@ export function buildAgentConfig(
   // ② registerPluginTools 自己跳过同名项，不会覆盖内置工具。
   // 插件工具必须与内置工具受同一套过滤：调用方用 disabledTools 表达「只读聊天」
   // 这类意图时，不能被插件工具绕过。
-  if (!simple && toolsEnabled && options.pluginTools?.length && options.invokePluginTool) {
+  if (!autonomous && toolsEnabled && options.pluginTools?.length && options.invokePluginTool) {
     const disabled = new Set(options.disabledTools ?? [])
     const allowed = options.enabledToolNames ? new Set(options.enabledToolNames) : null
     const visible = options.pluginTools.filter((t) => {

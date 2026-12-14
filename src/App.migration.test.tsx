@@ -217,7 +217,7 @@ it("恢复上一次项目的章节、聊天和审查项，回到书架时释放�
     })
     expect(useWikiStore.getState()).toMatchObject({
       project, novelMode: true, chatExpanded: true, uiBodyFontPx: 23, outlineWorkflowMode: "fast",
-      aiChatModel: "deepseek/fixture-model", aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "fast",
+      aiChatModel: "deepseek/fixture-model", aiWorkflowMode: "discuss", aiWorkflowModeBeforeDiscuss: "autonomous",
       defaultLlmModel: "deepseek/fixture-model", activePresetId: "deepseek", searchApiConfig, proxyConfig,
       llmConfig: { model: "fixture-model", customEndpoint: "https://fixture.invalid/v1" },
       novelConfig: { chapterTargetChars: 4200 },

@@ -210,7 +210,7 @@ describe("writing parameters", () => {
     expect(() => resolveWritingParameters()).toThrow("聊天框选中的写作模型不可用")
   })
 
-  it.each(["fast", "simple", "standard", "strict", "discuss"] as const)("inherits the selected %s mode and resolves its session model", (mode) => {
+  it.each(["autonomous", "standard", "strict", "discuss"] as const)("inherits the selected %s mode and resolves its session model", (mode) => {
     useWikiStore.setState({
       aiChatModel: "custom/writer-model",
       aiWorkflowMode: mode,
@@ -222,8 +222,12 @@ describe("writing parameters", () => {
     const resolved = resolveWritingParameters()
     expect(resolved.workflowMode).toBe(mode)
     expect(resolved.chapterWritingLlm.model).toBe("writer-model")
-    expect(resolved.agentLlm.model).toBe(mode === "fast" || mode === "simple" ? "writer-model" : "workflow-model")
+    expect(resolved.agentLlm.model).toBe(mode === "autonomous" ? "writer-model" : "workflow-model")
     expect(useWikiStore.getState().aiWorkflowMode).toBe(mode)
+  })
+
+  it.each(["fast", "simple"])("MCP 对已移除的写作模式 %s 提示当前可选值", workflowMode => {
+    expect(() => resolveWritingParameters({ workflowMode })).toThrow("autonomous、standard、strict、discuss")
   })
 
   it("reads the current chat mode again for each call without caching it", () => {
@@ -233,7 +237,7 @@ describe("writing parameters", () => {
       llmConfig: baseConfig,
       novelConfig: { ...DEFAULT_NOVEL_CONFIG, defaultLlmModel: "custom/workflow-model" },
     })
-    for (const mode of ["strict", "fast", "discuss", "standard"] as const) {
+    for (const mode of ["strict", "autonomous", "discuss", "standard"] as const) {
       useWikiStore.setState({ aiWorkflowMode: mode })
       expect(resolveWritingParameters().workflowMode).toBe(mode)
     }
@@ -307,8 +311,8 @@ describe("writing parameters", () => {
       llmConfig: baseConfig,
       novelConfig: { ...DEFAULT_NOVEL_CONFIG, defaultLlmModel: "custom/workflow-model" },
     })
-    const resolved = resolveWritingParameters({ workflowMode: "fast", model: "custom/workflow-model", reasoningDepth: "high" })
-    expect(resolved.workflowMode).toBe("fast")
+    const resolved = resolveWritingParameters({ workflowMode: "autonomous", model: "custom/workflow-model", reasoningDepth: "high" })
+    expect(resolved.workflowMode).toBe("autonomous")
     expect(resolved.agentLlm.model).toBe("workflow-model")
     expect(resolved.agentLlm.reasoning).toEqual({ mode: "high" })
     expect(useWikiStore.getState().aiWorkflowMode).toBe("standard")

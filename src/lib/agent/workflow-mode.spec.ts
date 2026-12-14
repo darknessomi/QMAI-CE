@@ -26,14 +26,13 @@ describe("workflow mode", () => {
   })
 
   it("accepts explicit active workflow modes without changing them", () => {
-    const modes: AiWorkflowMode[] = ["fast", "simple", "standard", "strict", "discuss"]
+    const modes: AiWorkflowMode[] = ["autonomous", "standard", "strict", "discuss"]
 
     expect(modes.map(resolveAiWorkflowMode)).toEqual(modes)
   })
 
   it("returns Chinese labels for each workflow mode", () => {
-    expect(getWorkflowModeLabel("fast")).toBe("快速")
-    expect(getWorkflowModeLabel("simple")).toBe("简单")
+    expect(getWorkflowModeLabel("autonomous")).toBe("自主")
     expect(getWorkflowModeLabel("standard")).toBe("标准")
     expect(getWorkflowModeLabel("strict")).toBe("严格")
     expect(getWorkflowModeLabel("discuss")).toBe("共创")
@@ -58,7 +57,7 @@ describe("workflow mode", () => {
     expect(isOutlineWorkflowMode("standard")).toBe(true)
     expect(isOutlineWorkflowMode("plan")).toBe(true)
     expect(isOutlineWorkflowMode("discuss")).toBe(true)
-    expect(isOutlineWorkflowMode("simple")).toBe(false)
+    expect(isOutlineWorkflowMode("autonomous")).toBe(false)
     expect(isOutlineWorkflowMode("strict")).toBe(false)
     expect(isOutlineWorkflowMode(null)).toBe(false)
   })

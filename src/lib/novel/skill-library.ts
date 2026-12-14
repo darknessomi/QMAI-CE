@@ -1,4 +1,4 @@
-import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { parseStoredAiWorkflowMode, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
 
 export type SkillKind =
   | "style"
@@ -81,8 +81,7 @@ export const SKILL_STAGE_LABELS: Record<SkillStage, string> = {
 }
 
 export const SKILL_MODE_LABELS: Record<SkillMode, string> = {
-  fast: "快速",
-  simple: "简单",
+  autonomous: "自主",
   standard: "标准",
   strict: "严格",
   discuss: "共创",
@@ -106,7 +105,7 @@ const VALID_STAGES = new Set<SkillStage>([
   "output",
 ])
 
-const VALID_MODES = new Set<SkillMode>(["fast", "standard", "strict"])
+const VALID_MODES = new Set<SkillMode>(["autonomous", "standard", "strict"])
 
 function uniqueValid<T extends string>(values: unknown, valid: Set<T>, fallback: T[]): T[] {
   if (!Array.isArray(values)) return fallback
@@ -117,6 +116,11 @@ function uniqueValid<T extends string>(values: unknown, valid: Set<T>, fallback:
     if (!result.includes(value as T)) result.push(value as T)
   }
   return result.length > 0 ? result : fallback
+}
+
+export function normalizeSkillModes(value: unknown): SkillMode[] {
+  const modes = Array.isArray(value) ? value.map(parseStoredAiWorkflowMode) : []
+  return uniqueValid(modes, VALID_MODES, ["standard", "strict"])
 }
 
 export function normalizeUserSkill(value: Partial<UserSkill>): UserSkill {
@@ -138,7 +142,7 @@ export function normalizeUserSkill(value: Partial<UserSkill>): UserSkill {
     description: typeof value.description === "string" ? value.description.trim() : "",
     kind: uniqueValid(value.kind, VALID_KINDS, ["style"]),
     stages: uniqueValid(value.stages, VALID_STAGES, ["rewrite", "output"]),
-    modes: uniqueValid(value.modes, VALID_MODES, ["standard", "strict"]),
+    modes: normalizeSkillModes(value.modes),
     content: typeof value.content === "string" ? value.content.trim() : "",
     source,
     linkedPath: source === "linked" && typeof value.linkedPath === "string" ? value.linkedPath : undefined,

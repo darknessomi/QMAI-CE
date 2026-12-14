@@ -71,7 +71,7 @@ export interface ToolCallDelta {
 
 export interface AgentConfig {
   maxRounds: number
-  /** 简单模式独立完成任务，标准工具循环预留最后一轮直接作答。 */
+  /** 自主模式独立完成任务，标准工具循环预留最后一轮直接作答。 */
   autonomousWriting?: boolean
   tools: Tool[]
   systemPrompt: string
