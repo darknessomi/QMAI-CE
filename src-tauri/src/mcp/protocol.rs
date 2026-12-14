@@ -88,7 +88,7 @@ pub fn tools_list_result() -> Value {
                     "message": prop("用户要说的话"),
                     "projectPath": prop("项目目录。不传则使用当前打开的项目"),
                     "conversationId": prop("要继续的写作会话 id。不传则新建"),
-                    "workflowMode": { "type": "string", "enum": ["autonomous", "standard", "strict", "discuss"], "description": "本次写作模式：autonomous 自主、standard 标准、strict 严格、discuss 共创。自主模式由写作模型按需选择工具并直接交付结果。" },
+                    "workflowMode": { "type": "string", "enum": ["autonomous", "standard", "strict", "discuss"], "description": "本次可选 autonomous（自主）、standard（标准）、strict（严格）或 discuss（共创）。使用自主模式（Goal · 目标驱动）时，在 message 中说明目标即可。写作模型自行安排步骤，按需查阅前文、调用工具，开启联网后自行决定是否搜索。草稿留在对话中，不自动审稿，也不保证逐项核对跨章细节。" },
                     "model": prop("这一次的写作模型 id"),
                     "reasoningDepth": { "type": "string", "enum": ["auto", "off", "low", "medium", "high", "xhigh", "max"], "description": "这一次的思考深度" },
                     "background": { "type": "boolean", "default": false, "description": "为 true 时后台执行，返回 runId、conversationId 和进度文件路径；断开客户端不取消任务" }

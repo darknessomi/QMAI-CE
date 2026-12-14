@@ -2,12 +2,12 @@
 name: qmai-mcp
 description: 调用本机青幕写作 MCP，后台发起写作并查询实际阶段、工具状态和问题，也支持书架、文档保存、标题、记忆提取、章节排版及来源记忆清理与撤销。写作进度最多跟踪 30 分钟。
 metadata:
-  version: 1.6.5
+  version: 1.6.6
 ---
 
 # qmai-mcp
 
-版本：1.6.5
+版本：1.6.6
 
 青幕写作需要保持打开，并且设置里的 MCP 开关已打开。工具通过本机 MCP 服务 `qmai` 调用。
 
@@ -15,7 +15,9 @@ metadata:
 
 `extract_memory` 只提取记忆，不排版正文。需要排版时单独调用 `format_chapter`。草稿不会进入记忆库，除非对章节显式传入 `allowDraft: true`。
 
-写作模式为自主（`autonomous`）、标准（`standard`）、严格（`strict`）和共创（`discuss`）。用户未指定模式时省略 `workflowMode`。自主模式由写作模型独立判断需求，按需查阅前文、调用技能或直接作答和写稿。
+写作模式为自主（`autonomous`）、标准（`standard`）、严格（`strict`）和共创（`discuss`）。用户未指定模式时省略 `workflowMode`。
+
+使用自主模式（Goal · 目标驱动）时，在 `message` 中说明目标即可。写作模型自行安排步骤，决定查哪些前文、用哪些工具，也可以直接答疑、讨论或写稿。即使开启联网，模型也可能只用本地资料。草稿留在对话中，不自动审稿。读过上一章也不代表已核对更早章节中的人物身份、日期和数量。
 
 用户指定自主模式写第 12 章时，向 `writing_conversation` 传入以下参数。
 

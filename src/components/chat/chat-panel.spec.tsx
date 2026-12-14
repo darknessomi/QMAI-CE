@@ -128,10 +128,10 @@ describe("chat-panel agent reference integration", () => {
   })
 
   it("shows route descriptions in the workflow mode menu", () => {
-    expect(source).toContain("description: \"自主写作")
+    expect(source).toContain("description: \"Goal · 目标驱动")
     expect(source).toContain("description: \"轻量直出")
     expect(source).toContain("description: \"完整质检")
-    expect(source).toContain("写作模型独立判断需求")
+    expect(source).toContain("你定目标，模型自行安排步骤")
     expect(source).toContain("读取上下文、生成任务书和正文初稿后直接完成")
     expect(source).toContain("读取更完整上下文，执行审稿、返修、复审、按需局部修改和计划验收。")
     expect(source).not.toContain("读取更完整上下文，执行审稿、返修、复审、按需局部修改和计划验收。会联网搜索。")

@@ -504,7 +504,8 @@ describe.each<Panel>(["chapter", "outline"])("独立 UI 测试版 %s 助手", (k
     expect(menu).not.toBeNull()
     const options = [...menu!.querySelectorAll('[role="option"]')]
     expect(options.map(option => option.textContent?.slice(0, 2))).toEqual(["自主", "标准", "严格", "共创"])
-    expect(menu?.textContent).toContain("自主写作")
+    expect(options[0].textContent).toContain("Goal · 目标驱动")
+    expect(options[0].textContent).toContain("你定目标，模型自行安排步骤")
     await click(menu?.querySelector('[role="option"]') ?? null)
     expect(useWikiStore.getState().aiWorkflowMode).toBe("autonomous")
   })

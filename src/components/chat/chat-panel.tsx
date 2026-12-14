@@ -182,8 +182,8 @@ const aiWorkflowModeOptions: Array<{
   {
     mode: "autonomous",
     label: "自主",
-    description: "自主写作",
-    routeDescription: "写作模型独立判断需求，自主选择查资料、拟任务书或直接出稿，也可以答疑和讨论。",
+    description: "Goal · 目标驱动",
+    routeDescription: "你定目标，模型自行安排步骤，按需查阅前文、调用工具。写完直接交稿，不自动审稿。",
   },
   {
     mode: "standard",
