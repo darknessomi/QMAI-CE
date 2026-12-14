@@ -79,6 +79,20 @@ const FOUR_POINT_FIVE_ZERO_ZH: string[] = [
   "为会员用户提供更好的使用体验和额度管理能力。",
 ];
 
+const FOUR_POINT_NINE_ZERO_ZH: string[] = [
+  "新增「自主（Goal · 目标驱动）」写作模式。你定目标，写作模型自行安排步骤，按需查阅前文、调用技能或直接写稿。草稿留在对话中，写完不自动审稿。",
+  "自主模式可按关键词查找此前定稿中的多处原文，查看行号和前后文，也能定位长章纲和台账中间的条目。章纲和已读材料中的日期、批次或年龄可能冲突时，系统会提示模型回查原文。",
+  "写正文时，桌面端和 MCP 在工具调用结束后显示「正在写正文」。搜索本地章节归入「读取上下文」，不再误报为「外部检索」。",
+  "章节写作的「快速」模式由「自主」取代。升级后，原先选择的「快速」或「简单」写作模式会自动切换为「自主」。大纲的「快速」模式不变。",
+  "MCP 写作可将 workflowMode 设为 autonomous。旧脚本中的 fast 或 simple 请改为 autonomous，省略该参数时沿用界面选择。",
+];
+
+const FOUR_POINT_NINE_ZERO_CHANGELOG: ChangelogEntry = {
+  version: "4.9.0",
+  date: "2026-12-14",
+  highlights: { en: FOUR_POINT_NINE_ZERO_ZH, zh: FOUR_POINT_NINE_ZERO_ZH },
+};
+
 const FOUR_POINT_EIGHT_EIGHT_ZH: string[] = [
   "章节记忆提取会保留有原文依据的写作信息，并停止自动写入实体页。续写使用章纲、人物小传、设定和章节记忆，SAG 还可回查章节正文。",
   "维护工具支持将历史实体目录归档为 ZIP，校验后移出原目录，需要时可从 ZIP 恢复。",
@@ -2372,6 +2386,8 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
    * 才是「当前版本发布说明」的取数口 —— 漏了这里，发布说明会退化成
    * 一行「QMAI x.y.z 发布版本」，scripts/release-notes.spec.mjs 会拦下来。
    */
+  if (version === FOUR_POINT_NINE_ZERO_CHANGELOG.version)
+    return [FOUR_POINT_NINE_ZERO_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_EIGHT_CHANGELOG.version)
     return [FOUR_POINT_EIGHT_EIGHT_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_SEVEN_CHANGELOG.version)
@@ -2591,6 +2607,7 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
 
 export function allChangelog(): ChangelogEntry[] {
   return [
+    FOUR_POINT_NINE_ZERO_CHANGELOG,
     FOUR_POINT_EIGHT_EIGHT_CHANGELOG,
     FOUR_POINT_EIGHT_SEVEN_CHANGELOG,
     FOUR_POINT_EIGHT_SIX_CHANGELOG,
