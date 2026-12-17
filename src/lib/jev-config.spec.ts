@@ -1,13 +1,39 @@
 import { invoke } from "@tauri-apps/api/core"
 import { beforeEach, expect, test, vi } from "vitest"
-import { getJevConfig, getJevConfigState, loadJevConfig, saveJevConfig, testJevConfig } from "./jev-config"
+import { GEMINI_DECISION, TYPESAFE_JEV, getJevConfig, getJevConfigState, loadJevConfig, saveJevConfig, testJevConfig } from "./jev-config"
 import { useWikiStore } from "@/stores/wiki-store"
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 const model = { endpoint: "http://localhost:8686/v1", model: "jev", apiKey: "example-fixture" }
 beforeEach(() => {
   vi.resetAllMocks()
-  useWikiStore.setState({ jevConfig: null, jevConfigLoadError: null })
+  useWikiStore.setState({ jevConfig: null, jevInactiveConfigs: [], jevConfigLoadError: null })
+})
+
+test("停用后重启保留三项，再启用仅传递当前服务的配置", async () => {
+  const google = { ...GEMINI_DECISION, apiKey: "google-fixture" }
+  const typeSafe = { ...TYPESAFE_JEV, apiKey: "typesafe-fixture" }
+  await saveJevConfig(null, [google, typeSafe, model])
+  const { contents } = vi.mocked(invoke).mock.calls[0][1] as { contents: string }
+  useWikiStore.setState({ jevConfig: model, jevInactiveConfigs: [] })
+  vi.mocked(invoke).mockResolvedValueOnce(contents)
+  await loadJevConfig()
+  expect(getJevConfig()).toBeNull()
+  expect(useWikiStore.getState().jevInactiveConfigs).toEqual([google, typeSafe, model])
+  await saveJevConfig(google, [typeSafe, model])
+  expect(getJevConfig()).toEqual(google)
+  await expect(saveJevConfig(model, [model])).rejects.toThrow("重复")
+  expect(getJevConfig()).toEqual(google)
+})
+
+test("无凭据备份保留两项原厂预设，补齐密钥前不启用，也不阻止自定义服务", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(JSON.stringify({ ...TYPESAFE_JEV, otherConfigs: [GEMINI_DECISION] }))
+  await loadJevConfig()
+  expect(getJevConfigState()).toEqual({ config: null, error: null })
+  const { jevInactiveConfigs } = useWikiStore.getState()
+  expect(jevInactiveConfigs).toEqual([TYPESAFE_JEV, GEMINI_DECISION])
+  await saveJevConfig(model, jevInactiveConfigs)
+  expect(getJevConfig()).toEqual(model)
 })
 
 test("测试不保存，保存后重启从独立配置读取，清空只影响 JEV", async () => {
@@ -23,6 +49,16 @@ test("测试不保存，保存后重启从独立配置读取，清空只影响 J
   expect(getJevConfig()).toEqual(model)
   await saveJevConfig(null)
   expect(getJevConfig()).toBeNull()
+})
+
+test("Gemini Decision 2 只接受官方端点和独立密钥，保存前校验并规范化地址", async () => {
+  const config = { ...GEMINI_DECISION, apiKey: "fixture-key" }
+  await expect(testJevConfig({ ...config, endpoint: "https://example.test/v1beta/decisions" })).rejects.toThrow("官方接口")
+  await expect(saveJevConfig({ ...config, model: "jev-latest" })).rejects.toThrow("gemini-decision-2")
+  await expect(saveJevConfig({ ...config, apiKey: " " })).rejects.toThrow("Google API 密钥")
+  expect(invoke).not.toHaveBeenCalled()
+  await saveJevConfig({ ...config, endpoint: config.endpoint + "/" })
+  expect(getJevConfig()).toEqual(config)
 })
 
 test("保存失败保留原配置，拒绝把密钥放进地址", async () => {

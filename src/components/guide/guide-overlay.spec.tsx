@@ -71,7 +71,7 @@ describe("新手引导覆盖层", () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null)
     try {
       const links = [...document.querySelectorAll<HTMLAnchorElement>(".guide-card a")]
-      expect(links.map(link => link.href)).toEqual([HELP_LINKS.typeSafeJev, HELP_LINKS.openJev])
+      expect(links.map(link => link.href)).toEqual([HELP_LINKS.geminiDecision, HELP_LINKS.typeSafeJev, HELP_LINKS.openJev])
       for (const link of links) {
         act(() => link.click())
         expect(open).toHaveBeenLastCalledWith(link.href, "_blank", "noopener,noreferrer")

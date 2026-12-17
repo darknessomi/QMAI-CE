@@ -85,6 +85,32 @@
 :is(.ui-test-root,html[data-ui-test-skin]) .model-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 0.8125rem; color: var(--ui-ink); }
 :is(.ui-test-root,html[data-ui-test-skin]) .model-field.full { grid-column: 1/-1; }
 :is(.ui-test-root,html[data-ui-test-skin]) .model-field small { color: var(--ui-muted); font-size: 0.75rem; }
+.model-form .jev-providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+}
+.model-form .jev-providers label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  cursor: pointer;
+  background: var(--ui-paper);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.model-form .jev-providers small { display: block; margin-top: 4px; font-weight: 400; }
+.model-form .jev-providers input { accent-color: var(--ui-accent); flex-shrink: 0; }
+.model-form .jev-providers label:hover { border-color: var(--ui-accent); }
+.model-form .jev-providers label:has(:checked) {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+  background: var(--ui-soft);
+}
+.model-form .jev-providers label:has(:focus-visible) { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
 :is(.ui-test-root,html[data-ui-test-skin]) :is(.model-form,.model-defaults,.model-preset-card,.model-secret-input) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), :is(.ui-test-root,html[data-ui-test-skin]) :is(.model-form,.model-defaults) select { width: 100%; min-width: 0; min-height: 40px; padding: 9px 12px; border: 1px solid transparent; border-radius: 8px; background: var(--ui-paper); color: var(--ui-ink); font: 0.875rem/1.5 var(--ui); box-shadow: none; }
 :is(.ui-test-root,html[data-ui-test-skin]) .model-defaults select { background: var(--ui-panel); }
 :is(.ui-test-root,html[data-ui-test-skin]) .model-field input[aria-invalid="true"] { border-color: var(--ui-danger); }

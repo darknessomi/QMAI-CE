@@ -302,10 +302,31 @@ const JEV_ENTRY: &str = "global/jev-config.json";
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct JevBackupConfig {
+    #[serde(flatten)]
+    selected: JevProfile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    other_configs: Vec<JevProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JevProfile {
     endpoint: String,
     model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_key: Option<String>,
+}
+
+impl JevBackupConfig {
+    fn profiles(&self) -> impl Iterator<Item = &JevProfile> {
+        std::iter::once(&self.selected).chain(&self.other_configs)
+    }
+
+    fn profiles_mut(&mut self) -> impl Iterator<Item = &mut JevProfile> {
+        std::iter::once(&mut self.selected).chain(&mut self.other_configs)
+    }
 }
 
 fn parse_jev_config(bytes: &[u8]) -> Result<Option<JevBackupConfig>, String> {
@@ -314,7 +335,13 @@ fn parse_jev_config(bytes: &[u8]) -> Result<Option<JevBackupConfig>, String> {
     }
     let value: Option<JevBackupConfig> =
         serde_json::from_slice(bytes).map_err(|_| "JEV 配置格式无效".to_string())?;
-    if let Some(config) = &value {
+    if value
+        .as_ref()
+        .is_some_and(|config| config.other_configs.len() > 2)
+    {
+        return Err("决策模型配置最多允许三项。".into());
+    }
+    for config in value.iter().flat_map(JevBackupConfig::profiles) {
         let url = url::Url::parse(config.endpoint.trim()).map_err(|_| "JEV 服务地址无效")?;
         if config.model.trim().is_empty()
             || !matches!(url.scheme(), "http" | "https")
@@ -356,16 +383,19 @@ fn jev_config_to_restore(
         let Some(config) = &mut imported else {
             return Ok(None);
         };
-        config.api_key = local_jev_config(dir)?.and_then(|current| {
-            if current.endpoint.trim() == config.endpoint.trim() {
-                return current.api_key;
-            }
-            if current.api_key.is_some() {
-                warnings
-                    .push("备份中的 JEV 服务地址与本机不同，新地址的访问密钥需另行填写。".into());
-            }
-            None
-        });
+        let local = local_jev_config(dir)?;
+        let mut missing = false;
+        for profile in config.profiles_mut() {
+            let matching = local
+                .iter()
+                .flat_map(JevBackupConfig::profiles)
+                .find(|current| current.endpoint.trim() == profile.endpoint.trim());
+            profile.api_key = matching.and_then(|current| current.api_key.clone());
+            missing |= matching.is_none();
+        }
+        if missing && local.is_some() {
+            warnings.push("备份中的决策服务地址与本机不同，新地址的访问密钥需另行填写。".into());
+        }
     }
     serde_json::to_string(&imported)
         .map(Some)
@@ -1102,8 +1132,8 @@ fn write_backup_zip<F: Fn(&BackupProgressPayload)>(
     if params.include_global_config {
         let mut config = local_jev_config(jev_dir)?;
         if !params.include_credentials {
-            if let Some(config) = &mut config {
-                config.api_key = None;
+            for profile in config.iter_mut().flat_map(JevBackupConfig::profiles_mut) {
+                profile.api_key = None;
             }
         }
         zip.start_file(JEV_ENTRY, options)
@@ -2294,10 +2324,36 @@ mod tests {
                 fs::read(target.join("key.bin")).unwrap()
             );
         }
+        let third = "https://third.example.test/v1";
+        let mut profiles = fixture(endpoint, "first", "first-key");
+        profiles["disabled"] = serde_json::json!(true);
+        profiles["otherConfigs"] = serde_json::json!([
+            fixture(other, "second", "second-key"),
+            fixture(third, "third", "third-key"),
+        ]);
+        secret_store::write_jev_config(&source, &profiles.to_string()).unwrap();
+        export(true, true);
+        assert!(import(ImportStrategy::GlobalOnly).jev_config_restored);
+        assert_eq!(target_json(), profiles);
+
+        export(true, false);
+        let entry = read_zip_entry(&zip, JEV_ENTRY);
+        assert!(!entry.contains("apiKey"));
+        assert!(!entry.contains("-key"));
+        let mut current = fixture(other, "second", "local-second");
+        current["otherConfigs"] = serde_json::json!([fixture(endpoint, "first", "local-first")]);
+        secret_store::write_jev_config(&target, &current.to_string()).unwrap();
+        assert!(import(ImportStrategy::GlobalOnly).jev_config_restored);
+        let restored = target_json();
+        assert_eq!(restored["apiKey"], "local-first");
+        assert_eq!(restored["otherConfigs"][0]["apiKey"], "local-second");
+        assert!(restored["otherConfigs"][1].get("apiKey").is_none());
+        assert_eq!(restored["disabled"], true);
+
         secret_store::write_jev_config(&source, "null").unwrap();
         export(true, false);
         assert!(!import(ImportStrategy::Full).jev_config_restored);
-        assert_eq!(target_json()["model"], "new");
+        assert_eq!(target_json(), restored);
         export(true, true);
         assert!(import(ImportStrategy::Full).jev_config_restored);
         assert!(target_json().is_null());

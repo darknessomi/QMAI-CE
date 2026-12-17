@@ -261,10 +261,10 @@ export const GUIDE_STEPS: GuideStep[] = [
     chapter: "extras",
     title: "配置决策模型",
     body: [
-      "填写兼容 JEV 的**服务地址**、**模型 ID**（按需填密钥），点**测试连接**后**保存配置**即生效。",
+      "选择原厂预设并填写密钥，或选**自定义**填写服务地址和模型 ID。点**测试连接**后**保存配置**，只启用当前选中的服务。",
     ],
     bullets: [
-      { title: "推荐方案", text: `免部署选 [TypeSafe Jev](${HELP_LINKS.typeSafeJev})，本地运行选 [OpenJev](${HELP_LINKS.openJev})。` },
+      { title: "服务选择", text: `原厂预设有 [Google Gemini Decision 2](${HELP_LINKS.geminiDecision}) 和 [TypeSafe Jev](${HELP_LINKS.typeSafeJev})。中转服务和本地 [OpenJev](${HELP_LINKS.openJev}) 选自定义。三项配置分别保存。` },
       { title: "数据说明", text: "索引建在本地；使用远程服务时，仅发送判断所需的请求与相关原文片段。" },
       { title: "可先跳过", text: "不配置也能正常写作，默认使用**基础检索**和大语言模型。" },
     ],

@@ -5,6 +5,7 @@
  * 添加新链接：在 HELP_LINKS 里加一行即可。
  */
 export const HELP_LINKS = {
+  geminiDecision: "https://aistudio.google.com/docs/models/gemini-decision-2",
   typeSafeJev: "https://docs.typesafe.ai/introduction/quickstart",
   openJev: "https://github.com/razorback16/openjev#run-your-own",
 } as const

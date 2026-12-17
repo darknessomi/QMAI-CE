@@ -563,6 +563,7 @@ interface WikiState {
   activePresetId: string | null
   searchApiConfig: SearchApiConfig
   jevConfig: JevConfig | null
+  jevInactiveConfigs: JevConfig[]
   jevConfigLoadError: string | null
   outputLanguage: OutputLanguage
   proxyConfig: ProxyConfig
@@ -825,6 +826,7 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   },
 
   jevConfig: null,
+  jevInactiveConfigs: [],
   jevConfigLoadError: null,
   outputLanguage: "Chinese",
 
