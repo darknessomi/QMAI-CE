@@ -67,7 +67,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2)
   const outIndex = args.indexOf("--out")
   const outPath = outIndex >= 0 ? args[outIndex + 1] : ""
-  const version = args.find((arg, index) => index !== outIndex && index !== outIndex + 1)
+  const version = outIndex === 0 ? args[2] : args[0]
   const notes = version ? await buildReleaseNotes(version) : await buildCurrentReleaseNotes()
   if (outPath) {
     writeFileSync(outPath, notes, "utf8")

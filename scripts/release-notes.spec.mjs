@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { buildCurrentReleaseNotes } from "./release-notes.mjs"
+import { buildCurrentReleaseNotes, buildReleaseNotes } from "./release-notes.mjs"
 
 describe("release notes for updater manifest", () => {
   it("uses the full Chinese changelog for the current package version", async () => {
@@ -17,6 +17,14 @@ describe("release notes for updater manifest", () => {
       expect(line).toMatch(/^\d+\. /)
     }
     expect(notes).not.toContain(".codex-temp")
+  })
+
+  it("prints the requested version to stdout without --out", async () => {
+    const notes = execFileSync(process.execPath, ["scripts/release-notes.mjs", "2.1.0"], {
+      encoding: "utf8",
+    })
+
+    expect(notes).toBe(await buildReleaseNotes("2.1.0"))
   })
 
   it("can write release notes directly to a UTF-8 file for CI scripts", () => {
