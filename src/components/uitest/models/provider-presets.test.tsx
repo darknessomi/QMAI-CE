@@ -60,6 +60,9 @@ it("拉取前可选 GPT-6.3，拉取后仅展示账号模型并保留已选项",
   vi.mocked(fetchLlmModelList).mockResolvedValueOnce({ models: ["account-model"] })
   await click(card, "拉取模型")
   expect(card.querySelector(".model-catalog-list")?.textContent).toBe("account-model")
+  vi.mocked(fetchLlmModelList).mockResolvedValueOnce({ models: [] })
+  await click(card, "拉取模型")
+  expect(card.querySelector(".model-catalog-list")).toBeNull()
   expect(card.querySelector(".model-tag-input")?.textContent).toContain("gpt-6.3-astra")
 })
 
