@@ -79,6 +79,18 @@ const FOUR_POINT_FIVE_ZERO_ZH: string[] = [
   "为会员用户提供更好的使用体验和额度管理能力。",
 ];
 
+const FOUR_POINT_NINE_ONE_ZH: string[] = [
+  "Google 写作预设和 Gemini 联网搜索默认使用 Gemini Helium（氦）。反重力 CLI 的模型预设也已从 Hydrogen（氢）换为 Helium，联网搜索默认使用低档。已保存的模型选择保持不变。",
+  "OpenAI 和 Codex CLI 的模型列表新增 GPT-6.3 Astra，可在模型设置中直接选择。",
+  "决策模型新增 Gemini Decision 2 预设，可在模型设置中切换 Google、TypeSafe 或自定义接口。",
+];
+
+const FOUR_POINT_NINE_ONE_CHANGELOG: ChangelogEntry = {
+  version: "4.9.1",
+  date: "2026-12-19",
+  highlights: { en: FOUR_POINT_NINE_ONE_ZH, zh: FOUR_POINT_NINE_ONE_ZH },
+};
+
 const FOUR_POINT_NINE_ZERO_ZH: string[] = [
   "新增「自主（Goal · 目标驱动）」写作模式。你定目标，写作模型自行安排步骤，按需查阅前文、调用技能或直接写稿。草稿留在对话中，写完不自动审稿。",
   "自主模式可按关键词查找此前定稿中的多处原文，查看行号和前后文，也能定位长章纲和台账中间的条目。章纲和已读材料中的日期、批次或年龄可能冲突时，系统会提示模型回查原文。",
@@ -2386,6 +2398,8 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
    * 才是「当前版本发布说明」的取数口 —— 漏了这里，发布说明会退化成
    * 一行「QMAI x.y.z 发布版本」，scripts/release-notes.spec.mjs 会拦下来。
    */
+  if (version === FOUR_POINT_NINE_ONE_CHANGELOG.version)
+    return [FOUR_POINT_NINE_ONE_CHANGELOG];
   if (version === FOUR_POINT_NINE_ZERO_CHANGELOG.version)
     return [FOUR_POINT_NINE_ZERO_CHANGELOG];
   if (version === FOUR_POINT_EIGHT_EIGHT_CHANGELOG.version)
@@ -2607,6 +2621,7 @@ export function currentVersionChangelog(version: string): ChangelogEntry[] {
 
 export function allChangelog(): ChangelogEntry[] {
   return [
+    FOUR_POINT_NINE_ONE_CHANGELOG,
     FOUR_POINT_NINE_ZERO_CHANGELOG,
     FOUR_POINT_EIGHT_EIGHT_CHANGELOG,
     FOUR_POINT_EIGHT_SEVEN_CHANGELOG,
