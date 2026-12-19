@@ -6,10 +6,11 @@ import {
 } from "./codex-cli-model"
 
 describe("Codex CLI model defaults", () => {
-  it("uses the current 5.6 family and maps the old mini role to Terra", () => {
+  it("offers GPT-6.3 Astra and keeps Terra as the default", () => {
     expect(DEFAULT_CODEX_CLI_MODEL).toBe("gpt-5.6-terra")
     expect(CODEX_CLI_SUGGESTED_MODELS).toEqual([
       "gpt-5.6-terra",
+      "gpt-6.3-astra",
       "gpt-5.6-sol",
       "gpt-5.6-luna",
     ])

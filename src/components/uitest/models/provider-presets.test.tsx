@@ -2,6 +2,7 @@
 import { act } from "react"
 import { beforeEach, afterEach, expect, it, vi } from "vitest"
 import "@/i18n"
+import { fetchLlmModelList } from "@/lib/settings-model-list"
 import { useWikiStore } from "@/stores/wiki-store"
 import { LlmProviderSection } from "@/components/settings/sections/llm-provider-section"
 import { mountModel, click } from "./model-test-utils"
@@ -46,4 +47,31 @@ it("添加提供方后先出目录，选中提供方才进入我的模型配置"
   const card = host.querySelector<HTMLElement>("[data-model-provider='anthropic']")!
   expect(card.querySelector("[aria-label='模型']")).not.toBeNull()
   expect(card.textContent).toContain("拉取模型")
+})
+
+it("拉取前可选 GPT-6.3，拉取后仅展示账号模型并保留已选项", async () => {
+  const card = host.querySelector<HTMLElement>("[data-model-provider='openai']")!
+  const title = Array.from(card.querySelectorAll("button")).find(button => button.textContent?.includes("OpenAI"))!
+  await act(async () => title.click())
+  expect(card.textContent).toContain("内置预设")
+  expect(fetchLlmModelList).not.toHaveBeenCalled()
+  await click(card, "gpt-6.3-astra")
+  expect(card.querySelector(".model-tag-input")?.textContent).toContain("gpt-6.3-astra")
+  vi.mocked(fetchLlmModelList).mockResolvedValueOnce({ models: ["account-model"] })
+  await click(card, "拉取模型")
+  expect(card.querySelector(".model-catalog-list")?.textContent).toBe("account-model")
+  vi.mocked(fetchLlmModelList).mockResolvedValueOnce({ models: [] })
+  await click(card, "拉取模型")
+  expect(card.querySelector(".model-catalog-list")).toBeNull()
+  expect(card.querySelector(".model-tag-input")?.textContent).toContain("gpt-6.3-astra")
+})
+
+it("添加 Google 时可直接选择 Helium", async () => {
+  await click(host, "＋ 添加提供方")
+  const google = Array.from(host.querySelectorAll(".model-provider-grid button"))
+    .find(button => button.textContent?.includes("Google (Gemini)")) as HTMLButtonElement
+  await act(async () => google.click())
+  const card = host.querySelector<HTMLElement>("[data-model-provider='google']")!
+  await click(card, "gemini-helium")
+  expect(card.querySelector(".model-tag-input")?.textContent).toContain("gemini-helium")
 })

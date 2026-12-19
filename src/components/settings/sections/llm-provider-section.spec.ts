@@ -10,7 +10,8 @@ describe("LLM provider model controls", () => {
     expect(source).toContain('import { useUiTestProviderBatch } from "@/components/uitest/models/provider-batch"')
     expect(source).toContain('import { mergeProviderModels, removeProviderModel } from "@/components/uitest/models/provider-data"')
 
-    expect(source).toContain("const [modelOptions, setModelOptions] = useState<string[]>([])")
+    expect(source).toContain("fetchedModels={modelOptions}")
+    expect(source).toContain("suggestedModels={preset.suggestedModels}")
     expect(source).toContain("await fetchLlmModelList(resolvedConfig)")
     expect(source).toContain("runBatchTest(modelsToTest, (modelId) => ({ ...resolvedConfig, model: modelId }))")
     expect(source).toContain("<UiTestProviderModelInput")

@@ -141,15 +141,15 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     label: "Antigravity CLI (local)",
     hint: "使用 local agy 命令及其登录状态，无需 API Key",
     provider: "antigravity-cli",
-    // Hydrogen effort slugs are paid-plan only on agy. Flash stays first so
-    // free and Google AI Plus accounts still have a selectable default.
+    // Keep Flash first for accounts without access to Helium.
     suggestedModels: [
       "gemini-3.8-flash-high",
       "gemini-3.8-flash-medium",
       "gemini-3.8-flash-low",
-      "gemini-4-hydrogen-high",
-      "gemini-4-hydrogen-medium",
-      "gemini-4-hydrogen-low",
+      "gemini-helium-xhigh",
+      "gemini-helium-high",
+      "gemini-helium-medium",
+      "gemini-helium-low",
       "claude-opus-5-5-high",
       "claude-opus-5-5-medium",
       "claude-opus-5-5-low",
@@ -166,10 +166,9 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     hint: "Official OpenAI API",
     provider: "openai",
     defaultModel: "gpt-6.2-sol",
-    // 2026-11 api.openai.com lineup. Context preset stops at the 272K
-    // long-context pricing inflection; users can raise it. gpt-5.5 remains
-    // supported and can still be selected.
+    // Keep the default at Sol and the suggested window at the 272K pricing threshold.
     suggestedModels: [
+      "gpt-6.3-astra",
       "gpt-6.2-sol",
       "gpt-6.2-astra",
       "gpt-6.1-terra",
@@ -183,12 +182,9 @@ const RAW_LLM_PRESETS: LlmPreset[] = [
     label: "Google (Gemini)",
     hint: "Generative Language API",
     provider: "google",
-    defaultModel: "gemini-4-hydrogen",
-    // 2026-11 Gemini API. Hydrogen is the everyday default (free tier);
-    // Carbon / Neon / Argon are the stronger Gemini 4 tiers. 3.5 Flash is
-    // routed away in AI Studio and is no longer listed.
+    defaultModel: "gemini-helium",
     suggestedModels: [
-      "gemini-4-hydrogen",
+      "gemini-helium",
       "gemini-4-carbon",
       "gemini-4-neon",
       "gemini-4-argon",
