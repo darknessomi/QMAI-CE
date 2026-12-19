@@ -4,17 +4,65 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    branches: [main]
+    types: [closed]
 
 permissions:
   actions: read
   contents: write
 
 jobs:
+  tag-merged-release:
+    # 仅本次发版 PR 合并后打标。普通 PR、未合并的关闭和 fork 均不触发。
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'release/v4.9.1'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.create.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - name: 核对合并提交并创建附注标签
+        id: create
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_HEAD_REF#release/}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          sha="$(git rev-parse HEAD)"
+          if [[ "$tag" != "v$(node -p "require('./package.json').version")" ]]; then
+            echo "::error::发版分支与软件版本不符"
+            exit 1
+          fi
+          if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$sha" ]]; then
+            echo "::error::main 已发生变化，请核对发版提交"
+            exit 1
+          fi
+          # 重跑时只接受指向同一提交的附注标签，绝不覆盖已有标签。
+          existing="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+          if [[ -n "$existing" ]]; then
+            grep -Fxq "$sha"$'\t'"refs/tags/$tag^{}" <<< "$existing" || {
+              echo "::error::已有同名标签与发版提交不符"
+              exit 1
+            }
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "$tag" "$sha" -m "QMAI $tag"
+          git push --no-follow-tags origin "refs/tags/$tag"
+
   build-release:
+    # GITHUB_TOKEN 推送标签不会触发第二次 push 工作流，直接沿用本次运行。
+    needs: tag-merged-release
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.tag-merged-release.result == 'success') }}
     name: Build ${{ matrix.display_label }}
-    if: github.event_name == 'push'
     runs-on: ${{ matrix.runner }}
     env:
+      RELEASE_TAG: ${{ needs.tag-merged-release.outputs.tag || github.ref_name }}
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     strategy:
       fail-fast: false
@@ -51,6 +99,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
       - name: Install Rust stable
         if: matrix.rust_targets == ''
@@ -112,7 +162,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="${RELEASE_TAG}"
           notes_path="release-assets/release-notes.txt"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --title "QMAI $tag" --notes-file "$notes_path" --verify-tag || true
@@ -185,8 +235,8 @@ jobs:
           $latestPath = Join-Path $releaseDir "latest.json"
           $latest.notes = $notes
           $latest | ConvertTo-Json -Depth 5 | Set-Content -Path $latestPath -Encoding utf8
-          gh release edit "${{ github.ref_name }}" --notes-file $notesPath --draft=false
-          gh release upload "${{ github.ref_name }}" $assetPath $assetSignaturePath $latestPath --clobber
+          gh release edit $env:RELEASE_TAG --notes-file $notesPath --draft=false
+          gh release upload $env:RELEASE_TAG $assetPath $assetSignaturePath $latestPath --clobber
 
       - name: Package macOS release assets
         if: runner.os == 'macOS'
@@ -214,7 +264,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: gh release upload "${{ github.ref_name }}" release-assets/QMaiWrite_*_macOS_* --clobber
+        run: gh release upload "$RELEASE_TAG" release-assets/QMaiWrite_*_macOS_* --clobber
 
       - name: Package Linux release assets
         if: matrix.label == 'linux-x64'
@@ -237,7 +287,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: gh release upload "${{ github.ref_name }}" release-assets/QMaiWrite_*_linux_* --clobber
+        run: gh release upload "$RELEASE_TAG" release-assets/QMaiWrite_*_linux_* --clobber
 
       - name: Upload bundles as workflow artifacts
         if: failure()
