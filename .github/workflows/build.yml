@@ -14,11 +14,11 @@ permissions:
 
 jobs:
   tag-merged-release:
-    # 仅本次发版 PR 合并后打标。普通 PR、未合并的关闭和 fork 均不触发。
+    # 仅本仓库 release/vX.Y.Z 分支合并到 main 后打标。
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.merged &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'release/v4.9.1'
+      startsWith(github.head_ref, 'release/v')
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.create.outputs.tag }}
@@ -31,13 +31,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$GITHUB_HEAD_REF" =~ ^release/v$number\.$number\.$number$ ]]; then
+            echo "分支名不符合 release/vX.Y.Z，跳过正式发布。"
+            exit 0
+          fi
           tag="${GITHUB_HEAD_REF#release/}"
+          python3 - "$tag" <<'PY'
+          import json, sys, tomllib
+          from pathlib import Path
+
+          packages = tomllib.loads(Path("src-tauri/Cargo.lock").read_text())["package"]
+          versions = {
+              "package.json": json.loads(Path("package.json").read_text())["version"],
+              "src-tauri/tauri.conf.json": json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"],
+              "src-tauri/Cargo.toml": tomllib.loads(Path("src-tauri/Cargo.toml").read_text())["package"]["version"],
+              "src-tauri/Cargo.lock": next(p["version"] for p in packages if p["name"] == "qmai"),
+          }
+          for path, version in versions.items():
+              if f"v{version}" != sys.argv[1]:
+                  sys.exit(f"::error::{path} 版本 {version} 与发版标签 {sys.argv[1]} 不符")
+          PY
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           sha="$(git rev-parse HEAD)"
-          if [[ "$tag" != "v$(node -p "require('./package.json').version")" ]]; then
-            echo "::error::发版分支与软件版本不符"
-            exit 1
-          fi
           if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$sha" ]]; then
             echo "::error::main 已发生变化，请核对发版提交"
             exit 1
@@ -58,7 +74,9 @@ jobs:
   build-release:
     # GITHUB_TOKEN 推送标签不会触发第二次 push 工作流，直接沿用本次运行。
     needs: tag-merged-release
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.tag-merged-release.result == 'success') }}
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'push' ||
+      (needs.tag-merged-release.result == 'success' && needs.tag-merged-release.outputs.tag != '')) }}
     name: Build ${{ matrix.display_label }}
     runs-on: ${{ matrix.runner }}
     env:

@@ -7,7 +7,7 @@ description: 准备 QMAI 正式版本、发布多平台稳定版或核验已有�
 
 仅用于 `darknessomi/QMAI-CE`。按[仓库交付规则](../../../AGENTS.md)确认任务范围。只查进度时直接核验已有版本。单独准备版本时只做本地修改和验证。推送分支及标签前确认本次授权涵盖正式发布。
 
-[正式工作流](../../../.github/workflows/build.yml)由推送任意 `v*` 标签触发，会在安装包构建完成前公开 Release。测试和内测不要推送这类标签。
+[正式工作流](../../../.github/workflows/build.yml)在合并发版 PR 或手动推送 `v*` 标签时触发，会在安装包构建完成前公开 Release。测试和内测不要使用发版分支名或推送这类标签。
 
 ## 准备版本
 
@@ -21,7 +21,13 @@ description: 准备 QMAI 正式版本、发布多平台稳定版或核验已有�
 - 运行 `pnpm run test:mocks`、`pnpm run build` 和 `git diff --check`。其中 `test:mocks` 已覆盖更新日志和发布说明。需要单独排查时运行 `pnpm exec vitest run src/lib/changelog.spec.ts scripts/release-notes.spec.mjs`。
 - 用户明确缩小验证范围时说明未验证项。必要检查失败时停止发布，区分既有失败和本次回归。只有已查明的既有问题获用户明确豁免后才可继续。
 
-## 推送正式版
+## 通过 PR 发布
+
+1. 从最新的 `origin/main` 创建本仓库分支 `release/vX.Y.Z`，例如 `release/v4.10.0`。分支名中的版本必须与四处版本号一致。完成上述本地验证后，只推送分支，向 `main` 发起 PR。标题或正文中的版本号不会触发发版。
+2. 在 PR 中注明合并后会自动打标签并正式发布。仅提出 PR 时不要自行合并或提前推送标签。
+3. 合并后，工作流核对版本和主分支提交，创建附注标签 `vX.Y.Z`，并在同一次运行中构建三个平台。以 PR 合并提交为 `release_sha`。若主分支已前进或同名标签冲突，先核对差异，不移动或覆盖标签。
+
+## 直接推送正式版
 
 1. 仅提交本次发布差异，使用中文 Conventional Commit，例如 `chore(release): 升级版本至 X.Y.Z`。将提交 SHA 记为 `release_sha`。刷新 `origin/main`，确认它是该提交的直接父提交，有偏差则停止推送并核对。用 `git push --no-follow-tags origin "$release_sha":refs/heads/main` 单独推送主分支。
 2. 再次获取远端状态。确认本地 `HEAD`、远端 `main` 与记录的 SHA 一致，且本地、远端均无目标标签。无需等待主分支 CI。若远端已前进或出现同名标签，暂停打标并核对差异。禁止强推主分支、移动或覆盖正式标签。
@@ -29,7 +35,7 @@ description: 准备 QMAI 正式版本、发布多平台稳定版或核验已有�
 
 ## 核验交付
 
-核对远端附注标签解引用后的提交和 `QMAI Multi-Platform Release` 运行的提交均为发布 SHA。发布后 `main` 可能继续前进，历史版本以标签和运行记录为准。
+核对远端附注标签解引用后的提交和三个平台实际检出的提交均为发布 SHA。通过 PR 发布时，Actions 运行列表可能显示源分支提交，应以合并提交和各任务的 Checkout 日志为准。发布后 `main` 可能继续前进，历史版本以标签和运行记录为准。
 
 三个平台任务均成功后，核对正式 Release 已公开、非预发布，含完整中文说明和以下七项非空附件。文件前缀为 `QMaiWrite_<版本号>_`，`latest.json` 使用固定文件名。
 
