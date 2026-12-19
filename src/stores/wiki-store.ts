@@ -235,9 +235,9 @@ export interface SearchProviderOverride {
   serpApiEngine?: SerpApiEngine
   searXngUrl?: string
   searXngCategories?: SearXngCategory[]
-  /** Gemini 搜索（Grounding with Google Search）用的模型，默认 gemini-4-hydrogen。 */
+  /** Gemini 搜索（Grounding with Google Search）用的模型，默认 gemini-helium。 */
   geminiModel?: string
-  /** 反重力 CLI 搜索用的 agy 模型；留空用 agy 默认模型。 */
+  /** 反重力 CLI 联网搜索模型，留空使用 gemini-helium-low。 */
   antigravityModel?: string
   /** 反重力 CLI 单次搜索超时（秒），30–900；缺省 180。 */
   antigravityTimeoutSecs?: number

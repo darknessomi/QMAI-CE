@@ -6,6 +6,7 @@ export const OPENAI_OFFICIAL_MAX_OUTPUT_TOKENS = 128_000
 
 // https://developers.openai.com/api/docs/guides/deployment-checklist
 const openAiModels = {
+  "gpt-6.3-astra": { none: false, max: true, toolWire: "responses" },
   "gpt-6.2-astra": { none: false, max: true, toolWire: "responses" },
   "gpt-6.2-sol": { none: false, max: true, toolWire: "responses" },
   "gpt-6.1-terra": { none: true, max: true, toolWire: "responses" },

@@ -77,6 +77,25 @@ describe("QMAI model settings", () => {
     }
   })
 
+  it("Google 默认使用 Helium，保留已选模型，反重力预设提供各推理档位", () => {
+    const google = preset("google")
+    expect(resolveConfig(google, {}, fallback).model).toBe("gemini-helium")
+    expect(resolveConfig(google, { model: "gemini-4-carbon" }, fallback).model).toBe("gemini-4-carbon")
+    expect(google.suggestedModels).toContain("gemini-helium")
+    const agy = preset("antigravity-cli")
+    expect(agy.suggestedModels).toEqual(expect.arrayContaining([
+      "gemini-helium-xhigh", "gemini-helium-high", "gemini-helium-medium", "gemini-helium-low",
+    ]))
+    for (const item of [google, agy]) {
+      expect(item.suggestedModels).not.toContainEqual(expect.stringContaining("hydrogen"))
+    }
+  })
+
+  it("OpenAI 预设加入 GPT-6.3 Astra，保留 Sol 默认值", () => {
+    expect(preset("openai").suggestedModels).toContain("gpt-6.3-astra")
+    expect(preset("openai").defaultModel).toBe("gpt-6.2-sol")
+  })
+
   it("removes only known models below the writing window from suggestions", () => {
     const groq = preset("groq")
     expect(groq.suggestedModels).not.toContain("mixtral-8x7b-32768")
@@ -143,6 +162,7 @@ describe("QMAI model settings", () => {
     expect(codexPreset.defaultModel).toBe("gpt-5.6-terra")
     expect(codexPreset.suggestedModels).toEqual([
       "gpt-5.6-terra",
+      "gpt-6.3-astra",
       "gpt-5.6-sol",
       "gpt-5.6-luna",
     ])

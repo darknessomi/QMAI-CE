@@ -14,7 +14,7 @@ export function resolveAntigravitySearchTimeoutSecs(value?: unknown): number {
 }
 
 /** 搜索模型留空时使用的 QMAI 默认模型。 */
-export const DEFAULT_ANTIGRAVITY_SEARCH_MODEL = "gemini-4-hydrogen-low"
+export const DEFAULT_ANTIGRAVITY_SEARCH_MODEL = "gemini-helium-low"
 /** 设置里显式选择「agy 默认模型」时保存的值：调用时沿用会话默认模型。 */
 export const ANTIGRAVITY_AGY_DEFAULT_MODEL = "__agy_default__"
 
@@ -30,12 +30,12 @@ export function resolveAntigravitySearchModel(model?: string | null): string | n
 export function antigravityModelLabel(slug: string): string {
   const parts = slug.trim().split("-").filter(Boolean)
   if (parts.length === 0) return slug
-  const tiers = ["low", "medium", "high"]
+  const tiers = ["low", "medium", "high", "xhigh"]
   const last = parts[parts.length - 1].toLowerCase()
   const tier = tiers.includes(last) ? parts.pop()! : ""
   const cap = (w: string) => (/^[a-z]/.test(w) ? w[0].toUpperCase() + w.slice(1) : w)
   const name = parts.map((w) => (w.toLowerCase() === "gpt" || w.toLowerCase() === "oss" ? w.toUpperCase() : cap(w))).join(" ")
-  return tier ? `${name} (${cap(tier)})` : name
+  return tier ? `${name} (${tier === "xhigh" ? "XHigh" : cap(tier)})` : name
 }
 
 export interface AntigravitySearchOutcome {

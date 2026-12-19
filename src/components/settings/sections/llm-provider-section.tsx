@@ -226,7 +226,8 @@ interface PresetRowProps {
   onReasoningModeChange: (mode: ReasoningMode) => void
 }
 
-function UiTestProviderModelInput({ model, savedModels, options, failedModels, onChange, manual, onManualChange: setManual }: { model: string; savedModels: SavedModel[]; options: string[]; failedModels: string[]; onChange: (patch: ProviderOverride) => void; manual: string; onManualChange: (value: string) => void }) {
+function UiTestProviderModelInput({ model, savedModels, fetchedModels, suggestedModels, failedModels, onChange, manual, onManualChange: setManual }: { model: string; savedModels: SavedModel[]; fetchedModels?: string[]; suggestedModels?: string[]; failedModels: string[]; onChange: (patch: ProviderOverride) => void; manual: string; onManualChange: (value: string) => void }) {
+  const options = fetchedModels ?? suggestedModels ?? []
   const add = (values: string[], includeManual = false) => {
     const source = includeManual ? { model, savedModels } : { model: "", savedModels }
     const next = mergeProviderModels(source, values)
@@ -239,7 +240,7 @@ function UiTestProviderModelInput({ model, savedModels, options, failedModels, o
       <input aria-label="模型" value={manual} onChange={event => setManual(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); add(manual.split(/[,，\n]+/), true) } }} placeholder={savedModels.length ? "输入模型名称，按回车添加" : "输入模型名称或拉取后选择"} spellCheck={false} />
       <button type="button" className="model-button" disabled={!manual.trim()} onClick={() => add(manual.split(/[,，\n]+/), true)}>添加</button>
     </div>
-  </div>{!!options.length && <div className="model-catalog"><div className="model-section-heading"><p>已拉取 {options.length} 个模型 · 已选择 {savedModels.length} 个</p><div className="model-actions"><button type="button" className="model-button ghost" onClick={() => add(options)}>全选</button><button type="button" className="model-button ghost" onClick={() => onChange({ savedModels: [], model: "" })}>清空</button></div></div><p className="model-note">点击模型加入上方输入框，再次点击可取消。</p><div className="model-catalog-list">{options.map(item => { const selected = savedModels.some(saved => saved.model === item); return <button type="button" key={item} aria-pressed={selected} className={failedModels.includes(item) ? "is-failed" : ""} onClick={() => selected ? onChange(removeProviderModel({ model, savedModels }, item)) : add([item])}>{item}</button> })}</div></div>}</div>
+  </div>{!!options.length && <div className="model-catalog"><div className="model-section-heading"><p>{fetchedModels ? "已拉取" : "内置预设"} {options.length} 个模型 · 已选择 {savedModels.length} 个</p><div className="model-actions"><button type="button" className="model-button ghost" onClick={() => add(options)}>全选</button><button type="button" className="model-button ghost" onClick={() => onChange({ savedModels: [], model: "" })}>清空</button></div></div><p className="model-note">点击模型加入上方输入框，再次点击可取消。</p><div className="model-catalog-list">{options.map(item => { const selected = savedModels.some(saved => saved.model === item); return <button type="button" key={item} aria-pressed={selected} className={failedModels.includes(item) ? "is-failed" : ""} onClick={() => selected ? onChange(removeProviderModel({ model, savedModels }, item)) : add([item])}>{item}</button> })}</div></div>}</div>
 }
 
 function UiTestPresetCard({ preset, expanded, onToggle, onRemoved }: { preset: LlmPreset; expanded: boolean; onToggle: () => void; onRemoved: () => void }) {
@@ -334,7 +335,7 @@ function PresetRow({
   const fastEnabled = isGrokProvider ? ov.grokFastMode === true : codexFastEnabled
   const speedLabel = t(isGrokProvider ? "settings.sections.llm.grokSpeed" : "settings.sections.llm.codexSpeed")
   const [, setTestState] = useState<ProviderTestState>({ kind: "idle" })
-  const [modelOptions, setModelOptions] = useState<string[]>([])
+  const [modelOptions, setModelOptions] = useState<string[]>()
   const [modelListState, setModelListState] = useState<ModelActionState>(null)
   const [, setIsModelSelectionExpanded] = useState(false)
   const uiTestCurrentOverride = useRef(JSON.stringify(ov))
@@ -363,7 +364,7 @@ function PresetRow({
   )
 
   useEffect(() => {
-    setModelOptions([])
+    setModelOptions(undefined)
     setModelListState(null)
   }, [apiKey, apiMode, baseUrl, preset.id, preset.provider])
 
@@ -647,7 +648,8 @@ function PresetRow({
             onManualChange={onManualChange}
             model={model}
             savedModels={savedModels}
-            options={modelOptions}
+            fetchedModels={modelOptions}
+            suggestedModels={preset.suggestedModels}
             failedModels={modelTestState?.failedModels ?? []}
             onChange={onChange}
           />

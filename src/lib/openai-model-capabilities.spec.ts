@@ -24,6 +24,7 @@ function events(...frames: object[]) {
 
 describe("OpenAI 官方写作模型", () => {
   it.each([
+    ["gpt-6.3-astra", false, true, false],
     ["gpt-6.2-sol", false, true, false], ["gpt-6.2-astra", false, true, false],
     ["gpt-6.1-terra", true, true, false], ["gpt-6-luna", true, true, false],
     ["gpt-5.5", true, false, true],
