@@ -84,7 +84,10 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
             Some(AboutMetadata {
                 name: Some(package.name.clone()),
                 version: Some(package.version.to_string()),
-                copyright: macos_config["bundle"]["copyright"].as_str().map(str::to_owned),
+                copyright: macos_config["bundle"]["copyright"].as_str().map(|text| {
+                    // 仅给社区版署名添加当前年份，保留上游的原始年份。
+                    text.replacen('©', &format!("© {}", chrono::Local::now().format("%Y")), 1)
+                }),
                 icon: Some(tauri::image::Image::new_owned(icon.into_raw(), width, height)),
                 ..Default::default()
             }),
